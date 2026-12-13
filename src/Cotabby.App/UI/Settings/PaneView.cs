@@ -4,7 +4,10 @@ using Cotabby.App.UI.Controls;
 
 namespace Cotabby.App.UI.Settings;
 
-/// <summary>Renders a pane as a scrolling column of cards.</summary>
+/// <summary>
+/// Renders a pane as a scrolling column: a serif page title, then each card as a section with
+/// a bold heading over a hairline rule, and its rows separated by hairlines.
+/// </summary>
 internal sealed class PaneView : ScrollViewer
 {
     public PaneView(SettingsPane pane, SettingsContext context)
@@ -12,12 +15,14 @@ internal sealed class PaneView : ScrollViewer
         Pane = pane;
         VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
 
-        var title = Ui.Text(pane.Title);
-        title.FontSize = 20;
-        title.FontWeight = FontWeights.SemiBold;
-        title.Margin = new Thickness(2, 0, 0, 16);
-
-        var column = new StackPanel { Margin = new Thickness(28, 22, 28, 8), MaxWidth = 660, Children = { title } };
+        var column = new StackPanel { Margin = new Thickness(56, 44, 56, 32), MaxWidth = 860 };
+        // Home writes its own heading.
+        if (pane.Title != "Home")
+        {
+            var title = Ui.Text(pane.Title, "PageTitle");
+            title.Margin = new Thickness(0, 0, 0, 6);
+            column.Children.Add(title);
+        }
         foreach (var card in pane.Cards) column.Children.Add(CardView(card, context));
         Content = column;
     }
@@ -35,9 +40,14 @@ internal sealed class PaneView : ScrollViewer
             rows.Children.Add(row.View);
         }
 
-        var view = new StackPanel();
-        if (card.Header is { } header) view.Children.Add(Ui.Text(header, "CardHeader"));
-        view.Children.Add(new Border { Padding = new Thickness(14, 3, 14, 3), Child = rows }.Styled("Card"));
+        var view = new StackPanel { Margin = new Thickness(0, 26, 0, 0) };
+        if (card.Header is { } header)
+        {
+            var heading = Ui.Text(header, "CardHeader");
+            heading.Margin = new Thickness(0, 0, 0, 12);
+            view.Children.Add(heading);
+        }
+        view.Children.Add(rows);
 
         context.OnRefresh(() =>
         {
@@ -50,7 +60,8 @@ internal sealed class PaneView : ScrollViewer
                 bool visible = row.Visible?.Invoke(settings) != false;
                 row.View.Visibility = Ui.Shown(visible);
                 row.View.IsEnabled = row.Enabled?.Invoke(settings) != false;
-                separators[i].Visibility = Ui.Shown(visible && anyAbove);
+                // Under a heading the first row gets a rule too, which underlines the heading.
+                separators[i].Visibility = Ui.Shown(visible && (anyAbove || card.Header is not null));
                 anyAbove |= visible;
             }
         });

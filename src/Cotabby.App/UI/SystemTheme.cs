@@ -9,6 +9,7 @@ namespace Cotabby.App.UI;
 public static partial class SystemTheme
 {
     private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
+    private const int DWMWA_CAPTION_COLOR = 35;
 
     public static bool IsDark
     {
@@ -27,6 +28,10 @@ public static partial class SystemTheme
         if (hwnd == IntPtr.Zero) return;
         int dark = IsDark ? 1 : 0;
         _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int));
+        // Windows 11 tints the caption to the sidebar colour so the title bar reads as part of
+        // the window. Older builds ignore the attribute. COLORREF is 0x00BBGGRR.
+        int caption = IsDark ? 0x00191B1E : 0x00E3EBF1;
+        _ = DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, ref caption, sizeof(int));
     }
 
     [LibraryImport("dwmapi.dll")]

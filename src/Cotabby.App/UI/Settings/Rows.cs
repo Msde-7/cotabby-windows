@@ -18,7 +18,7 @@ internal sealed class Rows(SettingsContext context)
     public SettingsRow Labeled(string title, string subtitle, FrameworkElement control)
     {
         var label = Label(title, subtitle);
-        label.Margin = new Thickness(0, 9, 16, 9);
+        label.Margin = new Thickness(0, 12, 24, 12);
         label.VerticalAlignment = VerticalAlignment.Center;
         control.HorizontalAlignment = HorizontalAlignment.Right;
         control.VerticalAlignment = VerticalAlignment.Center;
@@ -34,7 +34,7 @@ internal sealed class Rows(SettingsContext context)
     public SettingsRow Stacked(string title, string subtitle, FrameworkElement content)
     {
         content.Margin = new Thickness(0, 10, 0, 0);
-        var panel = new StackPanel { Margin = new Thickness(0, 10, 0, 12), Children = { Label(title, subtitle), content } };
+        var panel = new StackPanel { Margin = new Thickness(0, 14, 0, 16), Children = { Label(title, subtitle), content } };
         return new SettingsRow(title, subtitle, panel);
     }
 
@@ -127,8 +127,8 @@ internal sealed class Rows(SettingsContext context)
         Func<AppSettings, T> get, Action<AppSettings, T> set)
     {
         var buttons = RadioGroup(options, "Segment", Orientation.Horizontal, get, set);
-        var track = new Border { CornerRadius = new CornerRadius(7), Padding = new Thickness(2), Child = buttons }
-            .Themed(Border.BackgroundProperty, "InputBg");
+        var track = new Border { CornerRadius = new CornerRadius(8), Padding = new Thickness(3), Child = buttons }
+            .Themed(Border.BackgroundProperty, "KeycapBg");
         return Labeled(title, subtitle, track);
     }
 
@@ -222,6 +222,67 @@ internal sealed class Rows(SettingsContext context)
 
     public SettingsRow Action(string title, string subtitle, string buttonLabel, Action onClick) =>
         Labeled(title, subtitle, Ui.Button(buttonLabel, onClick));
+
+    /// <summary>
+    /// A row for a feature Cotabby doesn't have yet: greyed, inert and badged "Not yet in Cotabby".
+    /// The control only shows what it would look like; it is never wired to a setting.
+    /// </summary>
+    public static SettingsRow Planned(string title, string subtitle, FrameworkElement? control = null)
+    {
+        var badgeText = Ui.Text("Not yet in Cotabby", "Caption");
+        badgeText.FontSize = 11;
+        var heading = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Children = { Ui.Text(title), new Border { Child = badgeText }.Styled("SoonBadge") },
+        };
+        var label = new StackPanel { Children = { heading } };
+        if (subtitle.Length > 0)
+        {
+            var caption = Ui.Text(subtitle, "Caption");
+            caption.Margin = new Thickness(0, 2, 0, 0);
+            label.Children.Add(caption);
+        }
+        label.Margin = new Thickness(0, 9, 16, 9);
+        label.VerticalAlignment = VerticalAlignment.Center;
+
+        var grid = new Grid { Children = { label }, Opacity = 0.45, IsEnabled = false, ToolTip = "Not in Cotabby yet" }
+            .Styled("SettingRow");
+        ToolTipService.SetShowOnDisabled(grid, true);
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        if (control is not null)
+        {
+            control.HorizontalAlignment = HorizontalAlignment.Right;
+            control.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(control, 1);
+            grid.Children.Add(control);
+        }
+        return new SettingsRow(title, subtitle, grid) { Planned = true, Enabled = _ => false };
+    }
+
+    /// <summary>A switch that does nothing, for a planned row.</summary>
+    public static CheckBox PlannedToggle() => new CheckBox().Styled("Toggle");
+
+    /// <summary>An inert segmented control with the first option chosen, for a planned row.</summary>
+    public static Border PlannedSegments(params string[] labels)
+    {
+        var panel = new StackPanel { Orientation = Orientation.Horizontal };
+        foreach (var label in labels)
+        {
+            panel.Children.Add(new RadioButton { Content = label, IsChecked = panel.Children.Count == 0 }.Styled("Segment"));
+        }
+        return new Border { CornerRadius = new CornerRadius(8), Padding = new Thickness(3), Child = panel }
+            .Themed(Border.BackgroundProperty, "KeycapBg");
+    }
+
+    /// <summary>Inert keycaps, for a planned shortcut row.</summary>
+    public static StackPanel PlannedKeys(params string[] keys) =>
+        Ui.Across([.. keys.Select(key => (FrameworkElement)new Border { Child = Ui.Text(key, "KeycapText") }.Styled("Keycap"))]);
+
+    /// <summary>A row of inert buttons, for a planned row.</summary>
+    public static StackPanel PlannedButtons(params string[] labels) =>
+        Ui.Across([.. labels.Select(label => (FrameworkElement)Ui.Button(label, () => { }))]);
 
     private static StackPanel Label(string title, string subtitle)
     {
