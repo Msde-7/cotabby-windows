@@ -18,7 +18,7 @@
                 <ResourceDictionary Source="Theme.xaml" />
             </ResourceDictionary.MergedDictionaries>
 
-            <SolidColorBrush x:Key="AccentTintSoft" Color="#1F007AFF" />
+            <SolidColorBrush x:Key="AccentTintSoft" Color="#1FDD6528" />
             <SolidColorBrush x:Key="GreenTint" Color="#1F22C55E" />
 
             <Style x:Key="StepTitle" TargetType="TextBlock">

@@ -50,11 +50,11 @@ internal static class Ui
 
     public static Border Separator() => new Border().Styled("RowSep");
 
-    public static Border Logo(double size) => new()
+    public static Border Logo(double size, bool round = false) => new()
     {
         Width = size,
         Height = size,
-        CornerRadius = new CornerRadius(size * 0.22),
+        CornerRadius = new CornerRadius(size * (round ? 0.5 : 0.22)),
         Background = new ImageBrush(new BitmapImage(LogoUri)) { Stretch = Stretch.UniformToFill },
     };
 

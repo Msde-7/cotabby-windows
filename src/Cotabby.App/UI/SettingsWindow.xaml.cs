@@ -6,11 +6,12 @@ using System.Windows.Threading;
 using Cotabby.App.Hosting;
 using Cotabby.App.UI.Controls;
 using Cotabby.App.UI.Settings;
+using Cotabby.App.UI.Settings.Panes;
 
 namespace Cotabby.App.UI;
 
 /// <summary>
-/// The settings window. A sidebar picks a pane and the pane shows cards of rows. There is
+/// The settings window. A sidebar picks a pane and the pane shows sections of rows. There is
 /// no Save button. Every control applies and saves its change at once, and the window
 /// refreshes whenever settings change elsewhere, such as from the tray menu.
 /// </summary>
@@ -30,22 +31,35 @@ public partial class SettingsWindow : Window
         WindowTheme.Follow(this);
 
         _context = new SettingsContext(host, Navigate);
-        foreach (var group in SettingsPanes.Build(_context))
+        var groups = SettingsPanes.Build(_context);
+        for (int g = 0; g < groups.Count; g++)
         {
-            for (int i = 0; i < group.Count; i++)
+            // Home stands alone. A divider and a Settings heading introduce everything after it.
+            if (g == 1) NavList.Items.Add(SettingsHeading());
+            for (int i = 0; i < groups[g].Count; i++)
             {
-                _panes.Add(new PaneView(group[i], _context));
-                Detail.Children.Add(_panes[^1]);
-                NavList.Items.Add(NavItem(group[i], startsGroup: i == 0 && NavList.Items.Count > 0));
+                var view = new PaneView(groups[g][i], _context);
+                _panes.Add(view);
+                Detail.Children.Add(view);
+                NavList.Items.Add(NavItem(view, startsGroup: g > 1 && i == 0));
             }
         }
         Detail.Children.Add(_results);
+
+        try { Brand.Children.Insert(0, Ui.Logo(34, round: true)); }
+        catch { /* the logo is a resource; the name alone still identifies the window */ }
+        FooterVersion.Content = $"Cotabby {Branding.Version}";
 
         host.SettingsApplied += _context.Refresh;
         host.SetupDownloadChanged += _context.Refresh;
         // A model can finish loading from the tray while the window is in the background.
         Activated += (_, _) => _context.Refresh();
         NavList.SelectedIndex = 0;
+    }
+
+    private void OnFooterVersionClick(object sender, RoutedEventArgs e)
+    {
+        if (_panes.Find(view => view.Pane.Title == "About") is { } about) Navigate(about.Pane);
     }
 
     public static void ShowOrFocus(AppHost host)
@@ -82,21 +96,37 @@ public partial class SettingsWindow : Window
         _instance = null;
     }
 
-    private static ListBoxItem NavItem(SettingsPane pane, bool startsGroup)
+    private static ListBoxItem NavItem(PaneView view, bool startsGroup)
     {
-        var icon = Ui.Icon(pane.Glyph, 14).Themed(TextBlock.ForegroundProperty, "AccentBrush");
-        icon.Width = 22;
-        var label = Ui.Text(pane.Title);
-        label.Margin = new Thickness(8, 0, 0, 0);
+        var icon = Ui.Icon(view.Pane.Glyph, 16);
+        icon.Width = 24;
+        var label = Ui.Text(view.Pane.Title);
+        label.Margin = new Thickness(12, 0, 0, 0);
+        var content = new StackPanel { Orientation = Orientation.Horizontal, Children = { icon, label } };
+        // A pane with nothing in it yet reads as greyed in the sidebar too.
+        if (view.Pane.Planned) content.Opacity = 0.5;
         return new ListBoxItem
         {
-            Content = new StackPanel { Orientation = Orientation.Horizontal, Children = { icon, label } },
+            Content = content,
+            Tag = view,
             // Extra space above the first item of a group is what separates the groups.
             Margin = new Thickness(0, startsGroup ? 10 : 0, 0, 0),
         };
     }
 
-    private void Navigate(SettingsPane pane) => NavList.SelectedIndex = _panes.FindIndex(view => view.Pane == pane);
+    private ListBoxItem SettingsHeading()
+    {
+        var rule = new Border { Height = 1, Margin = new Thickness(20, 8, 20, 0) }
+            .Themed(Border.BackgroundProperty, "CardBorder");
+        var heading = Ui.Text("Settings", "Caption");
+        heading.FontSize = 14;
+        heading.Margin = new Thickness(28, 16, 0, 6);
+        return new ListBoxItem { Content = new StackPanel { Children = { rule, heading } } }.Styled("NavStatic");
+    }
+
+    private void Navigate(SettingsPane pane) =>
+        NavList.SelectedItem = NavList.Items.OfType<ListBoxItem>()
+            .FirstOrDefault(item => (item.Tag as PaneView)?.Pane == pane);
 
     private void OnNavChanged(object sender, SelectionChangedEventArgs e) => ShowDetail();
 
@@ -109,14 +139,18 @@ public partial class SettingsWindow : Window
         bool searching = query.Length > 0;
         if (searching) _results.Content = Results(query);
         _results.Visibility = Ui.Shown(searching);
-        for (int i = 0; i < _panes.Count; i++) _panes[i].Visibility = Ui.Shown(!searching && i == NavList.SelectedIndex);
+        var selected = (NavList.SelectedItem as ListBoxItem)?.Tag as PaneView;
+        foreach (var view in _panes) view.Visibility = Ui.Shown(!searching && view == selected);
+        Title = selected is null || selected.Pane.Title == "Home" ? "Cotabby" : $"Cotabby \u2014 {selected.Pane.Title}";
     }
 
     private StackPanel Results(string query)
     {
-        var list = new StackPanel { Margin = new Thickness(28, 22, 28, 28), MaxWidth = 660 };
+        var list = new StackPanel { Margin = new Thickness(56, 44, 56, 28), MaxWidth = 860 };
         var matches = _panes
             .SelectMany(view => view.Pane.Cards.SelectMany(card => card.Rows).Select(row => (view.Pane, Row: row)))
+            // Planned features are shown greyed in their panes, but search only finds what works.
+            .Where(match => !match.Row.Planned)
             .Where(match => match.Row.Matches(query))
             // Title matches read as more relevant than a hit in the description or keywords.
             .OrderByDescending(match => match.Row.Title.Contains(query, StringComparison.OrdinalIgnoreCase));
