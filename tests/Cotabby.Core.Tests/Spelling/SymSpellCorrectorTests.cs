@@ -144,12 +144,17 @@ public class SymSpellCorrectorTests
     [InlineData(true)]
     public void AFailedLoadIsNotRetriedOnEveryLookup(bool throws)
     {
+        using var attempted = new ManualResetEventSlim();
         int calls = 0;
         using var corrector = new SymSpellCorrector(resourceLoader: _ =>
         {
             Interlocked.Increment(ref calls);
+            attempted.Set();
             return throws ? throw new IOException("unreadable") : null;
         });
+
+        Assert.Null(corrector.BestCorrection("ciaoo", Italian));
+        Assert.True(attempted.Wait(BackgroundLoadTimeout));
 
         // Keystrokes keep asking well after the first load has failed.
         var until = DateTime.UtcNow + TimeSpan.FromMilliseconds(300);
