@@ -1,8 +1,7 @@
 using System.Diagnostics;
-using System.Globalization;
 using System.Windows.Automation;
 using System.Windows.Automation.Text;
-using System.Windows.Automation.Provider;
+using Cotabby.Core.Context;
 using Cotabby.Core.Focus;
 using Cotabby.Win32.Interop;
 using Microsoft.Extensions.Logging;
@@ -13,50 +12,49 @@ namespace Cotabby.Win32.Focus;
 /// UI Automation implementation of <see cref="IFocusTracker"/>.
 /// </summary>
 /// <remarks>
-/// We subscribe to <see cref="Automation.AddAutomationFocusChangedEventHandler"/>
-/// rather than polling like the macOS port. UIA event delivery happens on a
-/// background pool thread, so consumers wanting to touch UI must hop through
-/// their own <see cref="SynchronizationContext"/>.
-///
-/// Reads against an element can throw at any time (the host process exits,
-/// COM tear-down races, RPC server unavailable). Every read is wrapped in a
-/// best-effort try/catch and falls back to <c>null</c>.
+/// Focus events arrive on a thread-pool thread, so consumers that touch UI must switch to their
+/// own <see cref="SynchronizationContext"/>. A read against an element can throw at any time,
+/// for example when the host process exits, so every read is guarded and falls back to null.
 /// </remarks>
 public sealed class UiaFocusTracker : IFocusTracker
 {
+    /// <summary>Class of the window that hosts a Chromium renderer's page content.</summary>
+    private const string ChromiumRendererClass = "Chrome_RenderWidgetHostHWND";
+
+    /// <summary>Delays after priming a renderer at which focus is read again.</summary>
+    private static readonly int[] PrimeRequeryDelaysMs = [120, 300];
+
+    /// <summary>Renderer windows remembered as primed before the set is cleared.</summary>
+    private const int MaxPrimedWindows = 64;
+
+    /// <summary>How long the font read for one field is reused.</summary>
+    private static readonly TimeSpan StyleRefreshInterval = TimeSpan.FromSeconds(1);
+
     private readonly ILogger<UiaFocusTracker> _logger;
     private readonly object _gate = new();
+    private readonly object _readGate = new();
+    private readonly FocusFlickerGate _flicker = new();
+    private readonly HashSet<IntPtr> _primedWindows = [];
+    private readonly CaptureOrder<FocusedField> _current = new();
+    private readonly PrecedingTextReads _precedingReads = new();
 
     private AutomationFocusChangedEventHandler? _handler;
-    private FocusedField? _current;
     private bool _running;
     private bool _disposed;
 
+    private string? _styleFieldId;
+    private long _styleReadAt;
+    private HostFont _style;
+
     public UiaFocusTracker(ILogger<UiaFocusTracker> logger) => _logger = logger;
 
-    /// <summary>Opt-in process defaults and transient neutral-field back-off.</summary>
-    public bool SmarterFieldSuppression { get; set; }
-
-    public FocusedField? Current => Volatile.Read(ref _fakeField) ?? Volatile.Read(ref _current);
+    public FocusedField? Current => _current.Current;
 
     public event EventHandler<FocusedField?>? FocusChanged;
 
-    private FocusedField? _fakeField;
-
-    /// <summary>
-    /// Test backdoor: when non-null, <see cref="Current"/> and <see cref="Refresh"/>
-    /// return this synthetic field instead of consulting UIA. Used by the App's
-    /// self-test to exercise the coordinator without depending on real Windows
-    /// focus behavior. Never set from production code paths.
-    /// </summary>
-    public void SetFakeFieldForTesting(FocusedField? fake)
-    {
-        Volatile.Write(ref _fakeField, fake);
-        FocusChanged?.Invoke(this, fake);
-    }
-
     public void Start()
     {
+        long sequence;
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
@@ -66,11 +64,23 @@ public sealed class UiaFocusTracker : IFocusTracker
             _handler = OnFocusChanged;
             Automation.AddAutomationFocusChangedEventHandler(_handler);
             _logger.LogInformation("UIA focus tracker started.");
+            sequence = _current.Begin();
+        }
 
-            // Seed the current snapshot so consumers calling Current right after
-            // Start don't see null until the first focus change.
-            TryCaptureFocused(out var initial);
-            Volatile.Write(ref _current, initial);
+        // Read outside the gate, so a Stop never waits on a host slow to answer. A Stop meanwhile
+        // drops what the read finds.
+        try
+        {
+            // Seeded so Current is not null until the first focus change.
+            _current.TryPublish(sequence, Capture());
+            // Listeners learn where focus already is, as a focus change would tell them, so a field
+            // focused before tracking started is not missed until focus moves. A focus change read
+            // since and passed on first is not followed by this older read.
+            _current.Deliver(sequence, RaiseFocusChanged);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Focus change handling failed.");
         }
     }
 
@@ -86,16 +96,17 @@ public sealed class UiaFocusTracker : IFocusTracker
                 catch (Exception ex) { _logger.LogWarning(ex, "RemoveAutomationFocusChangedEventHandler threw."); }
                 _handler = null;
             }
-            Volatile.Write(ref _current, null);
+            _current.Reset();
+            lock (_readGate) _flicker.Reset();
             _logger.LogInformation("UIA focus tracker stopped.");
         }
     }
 
-    public FocusedField? Refresh()
+    public FocusedField? Refresh(bool readHostText = false)
     {
-        if (Volatile.Read(ref _fakeField) is { } fake) return fake;
-        TryCaptureFocused(out var snap);
-        Volatile.Write(ref _current, snap);
+        long sequence = _current.Begin();
+        var snap = Capture(readHostText);
+        _current.TryPublish(sequence, snap);
         return snap;
     }
 
@@ -106,31 +117,22 @@ public sealed class UiaFocusTracker : IFocusTracker
         Stop();
     }
 
+    private void RaiseFocusChanged(FocusedField? field) => FocusChanged?.Invoke(this, field);
+
     private void OnFocusChanged(object? sender, AutomationFocusChangedEventArgs e)
     {
         if (!_running) return;
 
         try
         {
-            TryCaptureFocused(out var snap);
-            // Treat focus to non-editable as "left supported field" so the
-            // coordinator tears down its session and we don't leak ghost text.
-            if (snap is null)
-            {
-                AdvanceFocusPartition(0, 0, 0, 0, 0);
-                Volatile.Write(ref _current, null);
-                FocusChanged?.Invoke(this, null);
-                return;
-            }
+            long sequence = _current.Begin();
+            _current.TryPublish(sequence, Capture());
 
-            // Identity changed if pid changed or element bounds shifted significantly.
-            // We don't have a stable element identity through ElementHandle since
-            // UIA's RuntimeId is a managed int[] and equality isn't trivial across
-            // events. Treat every focus event as a state change — cheap enough.
-            Volatile.Write(ref _current, snap);
-            AdvanceFocusPartition(snap.ProcessId, snap.FieldRect.X, snap.FieldRect.Y,
-                snap.FieldRect.Width, snap.FieldRect.Height);
-            FocusChanged?.Invoke(this, snap);
+            // Focus on a field that is not editable ends the session, so no ghost text is left behind.
+            // Every other focus event is passed on. Listeners compare FieldId to tell a new field.
+            // When a capture that started later finished first, this one describes focus as it was
+            // before, so the later one is passed on instead, and nothing once it was.
+            _current.Deliver(sequence, RaiseFocusChanged);
         }
         catch (Exception ex)
         {
@@ -138,87 +140,44 @@ public sealed class UiaFocusTracker : IFocusTracker
         }
     }
 
-    private bool TryCaptureFocused(out FocusedField? snapshot)
+    /// <summary>
+    /// Reads the focused field. A single failed read of the field that was just readable returns
+    /// the last snapshot instead, since hosts drop their text or caret for a moment while redrawing.
+    /// </summary>
+    private FocusedField? Capture(bool readHostText = false)
+    {
+        TryCaptureFocused(readHostText, out var snap, out var elementId);
+        lock (_readGate)
+        {
+            var held = _current.Current;
+            if (_flicker.Evaluate(snap?.FieldId ?? elementId, snap is not null) == FocusFlickerGate.Decision.Suppress
+                && held is not null && held.FieldId == elementId)
+            {
+                _logger.LogDebug("Focus read failed once on the same field; keeping the last snapshot.");
+                return held;
+            }
+        }
+        return snap;
+    }
+
+    private bool TryCaptureFocused(bool readHostText, out FocusedField? snapshot, out string? elementId)
     {
         snapshot = null;
-        AutomationElement? element;
-        try
-        {
-            element = AutomationElement.FocusedElement;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogDebug(ex, "AutomationElement.FocusedElement threw.");
-            return false;
-        }
-        if (element is null) return false;
+        elementId = null;
+        if (FocusedElement() is not { } focused) return false;
+        var (element, cached) = focused;
 
         try
         {
-            var info = element.Current;
-            string? stableFieldIdentity = StableFieldIdentity(element, info, out bool hasRuntimeIdIdentity);
-            string? automationId = SafeRead(() => info.AutomationId);
-            string? name = SafeRead(() => info.Name);
-            string? helpText = SafeRead(() => info.HelpText);
-            // Native WinForms/WPF login forms label their input with a separate
-            // Label control rather than the input's own Name, so LabeledBy is the
-            // accessible label that actually carries the text.
-            string? labeledByName = ReadLabeledByName(element);
-            string controlType = ControlTypeName(info.ControlType);
-
-            // Privacy boundary: a password flag or credential-shaped metadata must
-            // reject the field BEFORE any TextPattern/ValuePattern payload read.
-            // (Upstream #848.) This also covers password fields, which the tracker
-            // used to read first and only mark secure afterwards.
-            bool isPassword = SafeRead(() => info.IsPassword);
-            if ((SmarterFieldSuppression && FieldSuppressionPolicy.IsProtectedProcess(TryGetProcessName(info.ProcessId)))
-                || IsCredentialBlocked(controlType, name, helpText, labeledByName, automationId, isPassword, text: null))
+            var info = cached ? element.Cached : element.Current;
+            elementId = ReadFieldId(element, info);
+            if (!IsEditableField(element, info, cached))
             {
-                snapshot = BlockedSnapshot(element, info, isPassword, stableFieldIdentity, hasRuntimeIdIdentity);
-                return true;
-            }
-
-            // A search query belongs to the host, not the completion engine. Like
-            // other unsupported fields, publish no snapshot and never read its value.
-            if (SearchFieldDetector.IsSearchField(controlType, Labels(name, helpText, labeledByName), automationId))
+                PrimeIfDormantRenderer(info);
                 return false;
-
-            if (!IsEditableField(element, info)) return false;
-
-            // Neutral metadata: the payload read below is the single one allowed
-            // for the address-shape fallback (it also produces the completion
-            // prefix). If it reveals a credential, the text must not travel any
-            // further — the returned snapshot carries no text.
-            var (text, caretOffset, caretOffsetIsProven) = ReadTextAndCaret(element);
-            if (IsCredentialBlocked(controlType, name, helpText, labeledByName, automationId, isPassword, text)
-                || (SmarterFieldSuppression && FieldSuppressionPolicy.ShouldBackOff(
-                    text[..Math.Clamp(caretOffset, 0, text.Length)], controlType == "Edit")))
-            {
-                _logger.LogInformation("Protected field left alone; no payload propagated.");
-                snapshot = BlockedSnapshot(element, info, isPassword, stableFieldIdentity, hasRuntimeIdIdentity);
-                return true;
             }
-
-            var caretRect = ReadCaretRect(element);
-            var fieldRect = ToScreenRect(info.BoundingRectangle);
-
-            snapshot = new FocusedField
-            {
-                ElementHandle = element,
-                StableFieldIdentity = stableFieldIdentity,
-                HasRuntimeIdIdentity = hasRuntimeIdIdentity,
-                ProcessId = info.ProcessId,
-                ProcessName = TryGetProcessName(info.ProcessId),
-                Text = text,
-                CaretOffset = caretOffset,
-                CaretOffsetIsProven = caretOffsetIsProven,
-                CaretRect = caretRect.IsEmpty ? fieldRect : caretRect,
-                FieldRect = fieldRect,
-                IsSingleLine = controlType == "Edit",
-                IsSecure = isPassword,
-                IsCredentialField = false,
-            };
-            return true;
+            snapshot = BuildSnapshot(element, info, cached, elementId, readHostText);
+            return snapshot is not null;
         }
         catch (ElementNotAvailableException) { return false; }
         catch (Exception ex)
@@ -229,336 +188,459 @@ public sealed class UiaFocusTracker : IFocusTracker
     }
 
     /// <summary>
-    /// Builds a snapshot for a field Cotabby must not suggest into. It carries the
-    /// geometry and process identity (so the coordinator tears down cleanly) but
-    /// deliberately NO text: the payload is never propagated once the field is
-    /// recognized as a sign-in/verification input.
+    /// The focused element with every property and pattern a capture reads fetched in the same
+    /// cross-process call. Reading them one by one costs a round trip each. When the batched
+    /// fetch fails, the element is fetched plain and read live, as before.
     /// </summary>
-    private FocusedField BlockedSnapshot(
-        AutomationElement element,
-        AutomationElement.AutomationElementInformation info,
-        bool isPassword,
-        string? stableFieldIdentity,
-        bool hasRuntimeIdIdentity)
-    {
-        var fieldRect = ToScreenRect(info.BoundingRectangle);
-        return new FocusedField
-        {
-            ElementHandle = element,
-            StableFieldIdentity = stableFieldIdentity,
-            HasRuntimeIdIdentity = hasRuntimeIdIdentity,
-            ProcessId = info.ProcessId,
-            ProcessName = TryGetProcessName(info.ProcessId),
-            Text = string.Empty,
-            CaretOffset = 0,
-            CaretRect = fieldRect,
-            FieldRect = fieldRect,
-            IsSingleLine = ControlTypeName(info.ControlType) == "Edit",
-            IsSecure = isPassword,
-            IsCredentialField = true,
-        };
-    }
-
-    /// <summary>
-    /// The single credential decision. Metadata is evaluated before any payload
-    /// read; when <paramref name="text"/> is supplied (the one read allowed for a
-    /// neutral field) it is the address-shape fallback.
-    /// </summary>
-    private static bool IsCredentialBlocked(
-        string controlType,
-        string? name,
-        string? helpText,
-        string? labeledByName,
-        string? automationId,
-        bool isPassword,
-        string? text) =>
-        CredentialFieldDetector.IsCredentialField(
-            controlType,
-            Labels(name, helpText, labeledByName),
-            automationId,
-            text,
-            isPassword);
-
-    /// <summary>UIA accessible-name sources, each evaluated independently so a
-    /// prose word in one cannot mask a credential word in another.</summary>
-    private static IEnumerable<string?> Labels(string? name, string? helpText, string? labeledByName)
-    {
-        yield return name;
-        yield return helpText;
-        yield return labeledByName;
-    }
-
-    /// <summary>Name of the element this control is labelled by, if any.</summary>
-    private static string? ReadLabeledByName(AutomationElement element)
+    private (AutomationElement Element, bool Cached)? FocusedElement()
     {
         try
         {
-            return element.GetCurrentPropertyValue(AutomationElement.LabeledByProperty) is AutomationElement label
-                ? SafeReadName(label)
-                : null;
+            using (FocusCache.Activate())
+            {
+                return AutomationElement.FocusedElement is { } element ? (element, true) : null;
+            }
         }
-        catch (Exception)
+        catch (Exception ex)
         {
+            _logger.LogDebug(ex, "Fetching the focused element with its properties threw.");
+        }
+
+        try
+        {
+            return AutomationElement.FocusedElement is { } element ? (element, false) : null;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "AutomationElement.FocusedElement threw.");
             return null;
         }
     }
 
-    private static string? SafeReadName(AutomationElement element)
+    // CacheRequest.Activate pushes onto a per-thread stack, so each thread keeps its own request.
+    [ThreadStatic] private static CacheRequest? _focusCache;
+
+    private static CacheRequest FocusCache => _focusCache ??= BuildFocusCache();
+
+    private static CacheRequest BuildFocusCache()
     {
-        try { return element.Current.Name; }
-        catch (Exception) { return null; }
+        var request = new CacheRequest { TreeScope = TreeScope.Element, AutomationElementMode = AutomationElementMode.Full };
+        AutomationProperty[] properties =
+        [
+            AutomationElement.IsEnabledProperty, AutomationElement.ControlTypeProperty,
+            AutomationElement.ProcessIdProperty, AutomationElement.NameProperty, AutomationElement.HelpTextProperty,
+            AutomationElement.IsPasswordProperty, AutomationElement.LocalizedControlTypeProperty,
+            AutomationElement.BoundingRectangleProperty, AutomationElement.NativeWindowHandleProperty,
+            AutomationElement.ClassNameProperty, AutomationElement.AutomationIdProperty, ValuePattern.IsReadOnlyProperty,
+        ];
+        foreach (var property in properties) request.Add(property);
+        request.Add(ValuePattern.Pattern);
+        request.Add(TextPattern.Pattern);
+        return request;
     }
 
-    private static string ControlTypeName(ControlType controlType) =>
-        controlType == ControlType.Edit ? "Edit"
-        : controlType == ControlType.Document ? "Document"
-        : controlType == ControlType.Pane ? "Pane"
-        : controlType == ControlType.ComboBox ? "ComboBox"
-        : controlType.ProgrammaticName ?? string.Empty;
-
-    /// <summary>
-    /// Stable identity for a field. UIA's RuntimeId is the primary source, but a
-    /// provider is allowed to throw or to return an empty array (a proxied or
-    /// custom control, an element torn down mid-read, a host that does not
-    /// implement <c>IRawElementProviderFragment.GetRuntimeId</c>). Losing it must
-    /// not silently switch acceptance off, so we fall back to a bounded,
-    /// content-free descriptor; only when even that is unavailable do we return
-    /// null, which the coordinator reads as UNPROVEN ownership — never as proof of
-    /// a different field.
-    /// </summary>
-    private string? StableFieldIdentity(
-        AutomationElement element,
-        AutomationElement.AutomationElementInformation info,
-        out bool hasRuntimeIdIdentity)
-    {
-        int[]? runtimeId;
-        try
-        {
-            runtimeId = element.GetRuntimeId();
-        }
-        catch (Exception)
-        {
-            runtimeId = null;
-        }
-
-        hasRuntimeIdIdentity = runtimeId is { Length: > 0 };
-        return hasRuntimeIdIdentity
-            ? string.Join('.', runtimeId!)
-            : FallbackFieldIdentity(info);
-    }
-
-    /// <summary>
-    /// Content-free, length-bounded stand-in identity used when the runtime id is
-    /// missing: control type + AutomationId + accessible name + owning window
-    /// handle + process id. Field text is never read here, and every string part
-    /// is truncated so the value cannot grow with host content.
-    /// </summary>
-    /// <remarks>
-    /// Two distinct anonymous editable controls in one host window can expose
-    /// identical metadata, which would let this descriptor collide and let a
-    /// suggestion bound to one field be accepted in the other. When the parts
-    /// cannot distinguish a focused element from the previously presented one,
-    /// the descriptor is refused (null): the coordinator then treats ownership as
-    /// UNPROVEN, which passes the Tab through to the host instead of inserting
-    /// into an unproven target. A flapping content-derived name has the same
-    /// failure mode: a Tab pass-through, never an insertion into a different
-    /// field.
-    /// </remarks>
-    private string? FallbackFieldIdentity(AutomationElement.AutomationElementInformation info)
-    {
-        string controlType = ControlTypeNameOrEmpty(info.ControlType);
-        string automationId = Truncate(SafeRead(() => info.AutomationId));
-        string name = Truncate(SafeRead(() => info.Name));
-        int windowHandle = SafeRead(() => info.NativeWindowHandle);
-        int processId = SafeRead(() => info.ProcessId);
-
-        if (controlType.Length == 0 && automationId.Length == 0 && name.Length == 0
-            && windowHandle == 0 && processId == 0)
-        {
-            return null;
-        }
-
-        string descriptor = string.Concat(
-            "ct=", controlType,
-            "|aid=", automationId,
-            "|nm=", name,
-            "|hwnd=", windowHandle.ToString(CultureInfo.InvariantCulture),
-            "|pid=", processId.ToString(CultureInfo.InvariantCulture));
-        return FallbackIdentityFromDescriptor(descriptor);
-    }
-
-    /// <summary>
-    /// Scopes a descriptor to the focused field it was read from. A host that
-    /// publishes no runtime id is re-read on every keystroke and at accept time,
-    /// so a descriptor-only identity must stay stable across reads of the SAME
-    /// field while remaining distinct across a move to another one. The epoch
-    /// advances only when the focus partition (process + field rectangle) changes,
-    /// which is exactly a move to a different control; a repeated read of one
-    /// field keeps its identity, so acceptance keeps working in hosts that expose
-    /// no runtime id.
-    /// </summary>
-    internal string FallbackIdentityFromDescriptor(string descriptor)
-    {
-        lock (_descriptorGate)
-            return string.Concat(descriptor, "|gen=", _focusEpoch.ToString(CultureInfo.InvariantCulture));
-    }
-
-    /// <summary>
-    /// Records which field currently owns the descriptor namespace. Called for
-    /// every focus change so a later field cannot inherit an earlier field's
-    /// identity even when both expose identical metadata.
-    /// </summary>
-    internal void AdvanceFocusPartition(int processId, double left, double top, double width, double height)
-    {
-        lock (_descriptorGate)
-        {
-            var partition = (processId, Math.Round(left), Math.Round(top), Math.Round(width), Math.Round(height));
-            if (_focusPartition == partition) return;
-            _focusPartition = partition;
-            _focusEpoch++;
-        }
-    }
-
-    private readonly object _descriptorGate = new();
-    private (int ProcessId, double Left, double Top, double Width, double Height) _focusPartition;
-    private int _focusEpoch;
-
-    private static string ControlTypeNameOrEmpty(ControlType? controlType) =>
-        controlType is null ? string.Empty : ControlTypeName(controlType);
-
-    /// <summary>Bounded slice of a metadata string so a fallback identity cannot
-    /// grow with host content.</summary>
-    private static string Truncate(string? value) =>
-        string.IsNullOrEmpty(value)
-            ? string.Empty
-            : value.Length <= MaxIdentityPartLength ? value : value[..MaxIdentityPartLength];
-
-    private const int MaxIdentityPartLength = 128;
-
-    private string? SafeRead(Func<string> read)
-    {
-        try { return read(); }
-        catch (Exception) { return null; }
-    }
-
-    private int SafeRead(Func<int> read)
-    {
-        try { return read(); }
-        catch (Exception) { return 0; }
-    }
-
-    private bool SafeRead(Func<bool> read)
-    {
-        try { return read(); }
-        catch (Exception) { return false; }
-    }
+    private static bool TryGetPattern(AutomationElement element, AutomationPattern pattern, bool cached, out object? value) =>
+        cached ? element.TryGetCachedPattern(pattern, out value) : element.TryGetCurrentPattern(pattern, out value);
 
     private static bool IsEditableField(
-        AutomationElement element, AutomationElement.AutomationElementInformation info)
+        AutomationElement element, AutomationElement.AutomationElementInformation info, bool cached)
     {
         try
         {
             if (!info.IsEnabled) return false;
-            // IsKeyboardFocusable is unreliable — Win11 Notepad's RichEditBox
-            // exposes false for the document control even though it accepts
-            // keystrokes — so we don't gate on it. We rely on the control type
-            // and a TextPattern / ValuePattern probe instead.
+            // IsKeyboardFocusable is not checked. The Windows 11 Notepad document control reports
+            // false and still accepts keystrokes.
 
             var ct = info.ControlType;
-            if (ct != ControlType.Edit && ct != ControlType.Document && ct != ControlType.Pane)
+            bool isComboBox = ct == ControlType.ComboBox;
+            if (ct != ControlType.Edit && ct != ControlType.Document && ct != ControlType.Pane && !isComboBox)
             {
                 return false;
             }
 
-            // Read-only fields (URL bars in read mode, disabled inputs) shouldn't
-            // get suggestions. Best-effort — not every editor exposes ValuePattern.
-            if (element.TryGetCurrentPattern(ValuePattern.Pattern, out var raw)
-                && raw is ValuePattern vp && vp.Current.IsReadOnly)
-            {
-                return false;
-            }
+            // Read-only fields get no suggestions. Not every editor exposes ValuePattern.
+            bool hasValue = TryGetPattern(element, ValuePattern.Pattern, cached, out var raw);
+            if (hasValue && raw is ValuePattern vp && (cached ? vp.Cached : vp.Current).IsReadOnly) return false;
 
-            // Require at least one of TextPattern or ValuePattern so we know we
-            // can actually read text out of this element. Without that the
-            // request would have an empty prefix. Called only after the
-            // credential check, so this probe never runs on a blocked field.
-            bool hasText = element.TryGetCurrentPattern(TextPattern.Pattern, out _);
-            bool hasValue = element.TryGetCurrentPattern(ValuePattern.Pattern, out _);
+            // Without TextPattern or ValuePattern there is no text to read. A combo box needs a
+            // writable value or text, which a plain drop-down list does not have.
+            bool hasText = TryGetPattern(element, TextPattern.Pattern, cached, out _);
             return hasText || hasValue;
         }
         catch (Exception) { return false; }
     }
 
-    private (string text, int caretOffset, bool caretOffsetIsProven) ReadTextAndCaret(AutomationElement element)
+    /// <summary>
+    /// Chromium and Electron hosts build their page accessibility tree only once a client asks for
+    /// it. Until then focus lands on the bare renderer pane. Asking that window for its UIA root
+    /// wakes the tree, and focus is read again once the page has had time to build it.
+    /// </summary>
+    private void PrimeIfDormantRenderer(AutomationElement.AutomationElementInformation info)
     {
-        // Prefer TextPattern: it gives both full text and the caret-as-selection.
-        if (element.TryGetCurrentPattern(TextPattern.Pattern, out var rawText)
-            && rawText is TextPattern textPattern)
+        if (info.ControlType != ControlType.Pane || info.ClassName != ChromiumRendererClass) return;
+        var hwnd = new IntPtr(info.NativeWindowHandle);
+        if (hwnd == IntPtr.Zero) return;
+        if (!BrowserAppDetector.NeedsWebAccessibilityPriming(ProcessNames.For(info.ProcessId).Process)) return;
+
+        lock (_primedWindows)
+        {
+            if (_primedWindows.Count >= MaxPrimedWindows) _primedWindows.Clear();
+            if (!_primedWindows.Add(hwnd)) return;
+        }
+
+        try
+        {
+            NativeMethods.SendMessageTimeout(hwnd, NativeMethods.WM_GETOBJECT, IntPtr.Zero,
+                new IntPtr(NativeMethods.UiaRootObjectId), NativeMethods.SMTO_ABORTIFHUNG, 200, out _);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Priming the renderer window failed.");
+            return;
+        }
+        _logger.LogInformation("Primed a dormant web accessibility tree in {Process}.", info.ProcessId);
+        _ = RequeryAfterPrimeAsync();
+    }
+
+    private async Task RequeryAfterPrimeAsync()
+    {
+        int waited = 0;
+        foreach (int delay in PrimeRequeryDelaysMs)
+        {
+            await Task.Delay(delay - waited).ConfigureAwait(false);
+            waited = delay;
+            if (!_running) return;
+            try
+            {
+                long sequence = _current.Begin();
+                var snap = Capture();
+                if (snap is null) continue;
+                if (_current.Current?.FieldId != snap.FieldId && _current.TryPublish(sequence, snap))
+                {
+                    _current.Deliver(sequence, RaiseFocusChanged);
+                }
+                return;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "Focus read after priming failed.");
+                return;
+            }
+        }
+    }
+
+    private FocusedField? BuildSnapshot(
+        AutomationElement element, AutomationElement.AutomationElementInformation info, bool cached, string fieldId,
+        bool readHostText)
+    {
+        int pid = info.ProcessId;
+        var names = ProcessNames.For(pid);
+        string label = info.Name ?? string.Empty;
+        string helpText = info.HelpText ?? string.Empty;
+        bool isSecure = info.IsPassword
+            || SecureFieldDetector.IsSecure(label, helpText, info.LocalizedControlType);
+
+        var textPattern = TryGetPattern(element, TextPattern.Pattern, cached, out var rawText)
+            ? rawText as TextPattern
+            : null;
+        var caret = ReadCaretRange(textPattern);
+        // A secure field's text is never read, whatever marked it secure. Its caret still places the overlay.
+        var (text, caretOffset, hasSelection) = isSecure
+            ? (string.Empty, 0, false)
+            : ReadTextAndCaret(element, cached, textPattern, caret, fieldId);
+        var caretRect = ReadCaretRect(caret);
+        var fieldRect = ToScreenRect(info.BoundingRectangle);
+        var ct = info.ControlType;
+        bool editLike = ct == ControlType.Edit || ct == ControlType.ComboBox;
+        bool singleLine = FieldShape.IsSingleLine(editLike, fieldRect, caretRect);
+        // The font and line sample cost several more round trips, so only the snapshot a suggestion
+        // is drawn from reads them.
+        var styleCaret = readHostText && !hasSelection && !isSecure ? caret : null;
+        var sample = styleCaret is null ? default : ReadLineSample(styleCaret, caretRect, fieldRect);
+        var font = styleCaret is null ? default : ReadHostFont(fieldId, styleCaret, sample.Range);
+
+        return SmartComposePolicy.Apply(new FocusedField
+        {
+            ProcessId = pid,
+            ProcessName = names.Process,
+            Text = text,
+            CaretOffset = caretOffset,
+            CaretRect = caretRect.IsEmpty ? fieldRect : caretRect,
+            CaretIsEstimated = caretRect.IsEmpty,
+            FieldRect = fieldRect,
+            IsSingleLine = singleLine,
+            IsTextFieldRole = editLike && !IsMultiLineEdit(info, singleLine, text),
+            IsSecure = isSecure,
+            HasSelection = hasSelection,
+            FieldId = fieldId,
+            Label = label,
+            HelpText = helpText,
+            AutomationId = info.AutomationId ?? string.Empty,
+            ClassName = info.ClassName ?? string.Empty,
+            WindowTitle = NativeMethods.WindowTitle(NativeMethods.GetForegroundWindow()),
+            AppDisplayName = names.Display,
+            ImeLanguageId = ImeState.ConvertingLanguage(),
+            HostFontName = font.Name,
+            HostFontSizePt = font.SizePt,
+            HostFontWeight = font.Weight,
+            HostIsItalic = font.Italic,
+            CaretLineRect = sample.LineRect,
+            SampleText = sample.Text,
+            SampleWidthPx = sample.WidthPx,
+        });
+    }
+
+    /// <summary>
+    /// True when an edit control holds several lines. A Win32 edit says so in its style. Managed UIA
+    /// exposes no multi-line flag for web, WPF or WinUI text boxes, so those go by their text and height.
+    /// </summary>
+    private static bool IsMultiLineEdit(AutomationElement.AutomationElementInformation info, bool singleLine, string text)
+    {
+        var hwnd = new IntPtr(info.NativeWindowHandle);
+        if (hwnd != IntPtr.Zero && (info.ClassName ?? "").Contains("Edit", StringComparison.OrdinalIgnoreCase))
+        {
+            return (NativeMethods.GetWindowLong(hwnd, NativeMethods.GWL_STYLE) & NativeMethods.ES_MULTILINE) != 0;
+        }
+        return FieldShape.HoldsSeveralLines(singleLine, text);
+    }
+
+    private const int MaxCharsAfterCaret = 512;
+
+    /// <summary>
+    /// Paragraphs a bounded read of a long document reaches back from the caret. Even short lines
+    /// of code add up to more than the text kept.
+    /// </summary>
+    private const int BoundedReadParagraphs = 1000;
+
+    /// <summary>Cap of the document read when the host reports no caret.</summary>
+    private const int MaxDocumentChars = 16 * 1024;
+
+    /// <summary>A line sample longer than this is not read. Its width says no more than a shorter one.</summary>
+    private const int MaxSampleChars = 400;
+
+    /// <summary>The first selection, which is the caret when nothing is selected.</summary>
+    private static TextPatternRange? ReadCaretRange(TextPattern? textPattern)
+    {
+        try
+        {
+            return textPattern?.GetSelection() is { Length: > 0 } selections ? selections[0] : null;
+        }
+        catch (Exception) { return null; }
+    }
+
+    private (string text, int caretOffset, bool hasSelection) ReadTextAndCaret(
+        AutomationElement element, bool cached, TextPattern? textPattern, TextPatternRange? selection, string fieldId)
+    {
+        // TextPattern is preferred because it gives the caret as a selection.
+        if (textPattern is not null)
         {
             try
             {
-                // Cap to 16KB — coordinators only need a window around the caret.
-                string full = textPattern.DocumentRange.GetText(16 * 1024);
-                int caret = 0;
-                bool caretIsProven = false;
-                var sel = textPattern.GetSelection();
-                if (sel is { Length: > 0 })
+                if (selection is null)
                 {
-                    var range = sel[0];
-                    caretIsProven = range.CompareEndpoints(
-                        TextPatternRangeEndpoint.Start, range, TextPatternRangeEndpoint.End) == 0;
-                    var preCaret = textPattern.DocumentRange.Clone();
-                    preCaret.MoveEndpointByRange(
-                        TextPatternRangeEndpoint.End, range, TextPatternRangeEndpoint.Start);
-                    caret = preCaret.GetText(16 * 1024).Length;
+                    return (textPattern.DocumentRange.GetText(MaxDocumentChars), 0, false);
                 }
-                return (full, caret, caretIsProven);
+
+                bool hasSelection = selection.GetText(1).Length > 0;
+                var (before, after) = ReadAroundSelection(textPattern.DocumentRange, selection, fieldId);
+                return (before + after, before.Length, hasSelection);
             }
             catch (Exception) { /* fall through */ }
         }
 
-        if (element.TryGetCurrentPattern(ValuePattern.Pattern, out var rawValue)
+        if (TryGetPattern(element, ValuePattern.Pattern, cached, out var rawValue)
             && rawValue is ValuePattern vp)
         {
             string v = vp.Current.Value ?? string.Empty;
-            return (v, v.Length, false); // ValuePattern has no caret; retain this only as a suggestion fallback.
+            return (v, v.Length, false); // ValuePattern has no caret, so assume the end.
         }
 
         return (string.Empty, 0, false);
     }
 
-    private ScreenRect ReadCaretRect(AutomationElement element)
+    /// <summary>
+    /// The text before the start of the selection and the text after its end, each cut to a
+    /// window next to the caret.
+    /// </summary>
+    /// <remarks>
+    /// The ranges are built with MoveEndpointByRange only. MoveEndpointByUnit by character takes
+    /// seconds in a WPF text box, and reading up to the caret takes milliseconds. A long document
+    /// may instead be read from a range moved back by paragraph, as <see cref="PrecedingTextReads"/>
+    /// decides.
+    /// </remarks>
+    private (string before, string after) ReadAroundSelection(
+        TextPatternRange document, TextPatternRange selection, string fieldId)
     {
-        if (element.TryGetCurrentPattern(TextPattern.Pattern, out var raw)
-            && raw is TextPattern textPattern)
+        string? before = _precedingReads.UseBounded(fieldId) ? ReadBoundedBeforeCaret(document, selection, fieldId) : null;
+        if (before is null)
         {
-            try
-            {
-                var sel = textPattern.GetSelection();
-                if (sel is { Length: > 0 })
-                {
-                    var rects = sel[0].GetBoundingRectangles();
-                    if (rects.Length > 0)
-                    {
-                        return ToScreenRect(rects[^1]);
-                    }
-                }
-            }
-            catch (Exception) { /* fall through */ }
+            long started = Stopwatch.GetTimestamp();
+            var toCaret = document.Clone();
+            toCaret.MoveEndpointByRange(TextPatternRangeEndpoint.End, selection, TextPatternRangeEndpoint.Start);
+            string all = toCaret.GetText(-1);
+            _precedingReads.FullRead(fieldId, all.Length, Stopwatch.GetElapsedTime(started));
+            before = PrecedingTextReads.KeepEnd(all);
         }
+
+        var fromCaret = document.Clone();
+        fromCaret.MoveEndpointByRange(TextPatternRangeEndpoint.Start, selection, TextPatternRangeEndpoint.End);
+        string after = FieldReads.WithoutBrokenEnd(fromCaret.GetText(MaxCharsAfterCaret));
+
+        return (before, after);
+    }
+
+    /// <summary>
+    /// The text before the caret read from a range that starts a bounded number of paragraphs
+    /// back, or null when that range did not reach far enough and a full read is needed.
+    /// </summary>
+    private string? ReadBoundedBeforeCaret(TextPatternRange document, TextPatternRange selection, string fieldId)
+    {
+        long started = Stopwatch.GetTimestamp();
+        string? before = null;
+        try
+        {
+            var toCaret = selection.Clone();
+            toCaret.MoveEndpointByRange(TextPatternRangeEndpoint.End, selection, TextPatternRangeEndpoint.Start);
+            toCaret.MoveEndpointByUnit(TextPatternRangeEndpoint.Start, TextUnit.Paragraph, -BoundedReadParagraphs);
+            string text = toCaret.GetText(-1);
+            before = PrecedingTextReads.FromBounded(
+                text,
+                text.Length <= PrecedingTextReads.Kept
+                    && toCaret.CompareEndpoints(TextPatternRangeEndpoint.Start, document, TextPatternRangeEndpoint.Start) == 0);
+        }
+        catch (Exception)
+        {
+            // A provider that cannot move by paragraph is read in full.
+        }
+        _precedingReads.BoundedRead(fieldId, before is not null, Stopwatch.GetElapsedTime(started));
+        return before;
+    }
+
+    private readonly record struct LineSample(TextPatternRange? Range, ScreenRect LineRect, string? Text, double? WidthPx);
+
+    /// <summary>
+    /// The caret's visual line and the text on it before the caret, with the width the host
+    /// painted that text at. The width is left out when the text spans more than one line box, and
+    /// a line box outside the field is some other line's.
+    /// </summary>
+    private static LineSample ReadLineSample(TextPatternRange caret, ScreenRect caretRect, ScreenRect fieldRect)
+    {
+        try
+        {
+            var line = caret.Clone();
+            line.ExpandToEnclosingUnit(TextUnit.Line);
+            var lineRect = Union(line.GetBoundingRectangles());
+            if (!fieldRect.IsEmpty && !FieldReads.Overlaps(lineRect, fieldRect)) lineRect = ScreenRect.Empty;
+
+            var toCaret = line.Clone();
+            toCaret.MoveEndpointByRange(TextPatternRangeEndpoint.End, caret, TextPatternRangeEndpoint.Start);
+            string text = toCaret.GetText(MaxSampleChars + 1);
+            if (text.Length == 0) return new LineSample(null, lineRect, "", null);
+            if (text.Length > MaxSampleChars || text.Contains('\n') || text.Contains('\r'))
+            {
+                return new LineSample(toCaret, lineRect, null, null);
+            }
+
+            var rects = toCaret.GetBoundingRectangles();
+            var union = Union(rects);
+            bool oneLine = FieldReads.IsOnCaretLine(union, caretRect);
+            return new LineSample(toCaret, lineRect, text, oneLine ? union.Width : null);
+        }
+        catch (Exception) { return default; }
+    }
+
+    private readonly record struct HostFont(string? Name, double? SizePt, int? Weight, bool? Italic);
+
+    /// <summary>
+    /// Font attributes at the caret, whose empty range carries the formatting new text will get.
+    /// Hosts that report nothing for an empty range are asked about the line sample instead. No
+    /// range is moved by character, which takes seconds in a WPF text box. A field's reading is
+    /// reused for <see cref="StyleRefreshInterval"/>.
+    /// </summary>
+    private HostFont ReadHostFont(string fieldId, TextPatternRange caret, TextPatternRange? sample)
+    {
+        long now = Stopwatch.GetTimestamp();
+        lock (_readGate)
+        {
+            if (_styleFieldId == fieldId && Stopwatch.GetElapsedTime(_styleReadAt, now) < StyleRefreshInterval)
+            {
+                return _style;
+            }
+        }
+
+        var font = ReadFont(caret);
+        if ((font.Name is null || font.SizePt is null) && sample is not null)
+        {
+            var fromSample = ReadFont(sample);
+            font = new HostFont(
+                font.Name ?? fromSample.Name, font.SizePt ?? fromSample.SizePt,
+                font.Weight ?? fromSample.Weight, font.Italic ?? fromSample.Italic);
+        }
+
+        lock (_readGate)
+        {
+            _styleFieldId = fieldId;
+            _styleReadAt = now;
+            _style = font;
+        }
+        return font;
+    }
+
+    private static HostFont ReadFont(TextPatternRange range)
+    {
+        string? name = Attribute(range, TextPattern.FontNameAttribute) as string;
+        double? size = Attribute(range, TextPattern.FontSizeAttribute) is double d && d > 0 ? d : null;
+        int? weight = Attribute(range, TextPattern.FontWeightAttribute) is int w && w > 0 ? w : null;
+        bool? italic = Attribute(range, TextPattern.IsItalicAttribute) is bool b ? b : null;
+        return new HostFont(string.IsNullOrWhiteSpace(name) ? null : name, size, weight, italic);
+    }
+
+    /// <summary>An attribute value, or null when the host reports it as mixed or unsupported.</summary>
+    private static object? Attribute(TextPatternRange range, AutomationTextAttribute attribute)
+    {
+        try
+        {
+            var value = range.GetAttributeValue(attribute);
+            return value == TextPattern.MixedAttributeValue || value == AutomationElement.NotSupported ? null : value;
+        }
+        catch (Exception) { return null; }
+    }
+
+    /// <summary>The union of the rects a host reported. Only Rect.Empty, which has no position, is left out.</summary>
+    private static ScreenRect Union(System.Windows.Rect[] rects)
+    {
+        if (rects is not { Length: > 0 }) return ScreenRect.Empty;
+        Span<ScreenRect> converted = rects.Length <= 64 ? stackalloc ScreenRect[rects.Length] : new ScreenRect[rects.Length];
+        int count = 0;
+        foreach (var r in rects)
+        {
+            if (!r.IsEmpty) converted[count++] = ToScreenRect(r);
+        }
+        return FieldReads.Union(converted[..count]);
+    }
+
+    private static string ReadFieldId(AutomationElement element, AutomationElement.AutomationElementInformation info)
+    {
+        int[]? runtimeId = null;
+        try { runtimeId = element.GetRuntimeId(); }
+        catch (Exception) { /* fall through */ }
+
+        return runtimeId is { Length: > 0 }
+            ? string.Join('.', runtimeId)
+            : $"{info.AutomationId}|{info.ControlType.ProgrammaticName}";
+    }
+
+    private static ScreenRect ReadCaretRect(TextPatternRange? caret)
+    {
+        try
+        {
+            if (caret?.GetBoundingRectangles() is { Length: > 0 } rects) return ToScreenRect(rects[^1]);
+        }
+        catch (Exception) { /* fall through */ }
         return ScreenRect.Empty;
     }
 
     private static ScreenRect ToScreenRect(System.Windows.Rect r) =>
         new(r.X, r.Y, r.Width, r.Height);
 
-    private static string TryGetProcessName(int pid)
-    {
-        try
-        {
-            using var p = Process.GetProcessById(pid);
-            return p.ProcessName;
-        }
-        catch (Exception) { return string.Empty; }
-    }
 }

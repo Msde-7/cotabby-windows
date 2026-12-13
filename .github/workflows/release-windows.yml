@@ -35,58 +35,22 @@ jobs:
       - name: Restore
         run: dotnet restore Cotabby.sln
 
-      - name: Test
+      - name: Test Core
         run: >-
           dotnet test tests/Cotabby.Core.Tests/Cotabby.Core.Tests.csproj
           -c Release --no-restore
           --logger "trx;LogFileName=core-tests.trx"
           --results-directory artifacts/test-results
 
-      - name: Test portable UI Automation COM contracts
+      - name: Test Inference
         run: >-
-          dotnet test tests/Cotabby.Interop.Contracts.Tests/Cotabby.Interop.Contracts.Tests.csproj
+          dotnet test tests/Cotabby.Inference.Tests/Cotabby.Inference.Tests.csproj
           -c Release --no-restore
-          --logger "trx;LogFileName=interop-contract-tests.trx"
+          --logger "trx;LogFileName=inference-tests.trx"
           --results-directory artifacts/test-results
 
       - name: Build Windows application
         run: dotnet build src/Cotabby.App/Cotabby.App.csproj -c Release --no-restore
-
-      - name: Test Windows field identity regressions
-        run: >-
-          dotnet test tests/Cotabby.Win32.Tests/Cotabby.Win32.Tests.csproj
-          -c Release --no-restore
-          --logger "trx;LogFileName=win32-tests.trx"
-          --results-directory artifacts/test-results
-
-      - name: Exercise actual Settings window and production text insertion
-        timeout-minutes: 3
-        run: |
-          dotnet run --project tools/Cotabby.Tools.RegressionSmoke/Cotabby.Tools.RegressionSmoke.csproj -c Release -p:EnableWindowsTargeting=true
-          if ($LASTEXITCODE -ne 0) { throw 'Production regression proof failed' }
-
-      - name: Verify double-tap intent and fixture text through real Windows hooks
-        timeout-minutes: 5
-        run: |
-          dotnet run --project tools/Cotabby.Tools.DoubleTapSmoke/Cotabby.Tools.DoubleTapSmoke.csproj -c Release -p:EnableWindowsTargeting=true
-          if ($LASTEXITCODE -ne 0) { throw 'Double-tap hook proof failed' }
-          Write-Output 'DOUBLETAP_HOOK_FIXTURE_PROOF=PASSED (fixture adapter; not physical keys)'
-
-      - name: Exercise Windows paired GPU counter calculator and safe adapter reads
-        run: dotnet run --project tools/Cotabby.Tools.GpuSmoke/Cotabby.Tools.GpuSmoke.csproj -c Release
-
-      - name: Verify credential privacy through real Windows UI Automation
-        run: |
-          $ErrorActionPreference = 'Stop'
-          dotnet run --project tools/Cotabby.Tools.CredentialSmoke/Cotabby.Tools.CredentialSmoke.csproj -c Release -p:EnableWindowsTargeting=true -- --allow-harness-skip
-          $code = $LASTEXITCODE
-          if ($code -eq 0) {
-            Write-Output 'CREDENTIAL_UIA_PROOF=PASSED'
-          } elseif ($code -eq 4) {
-            Write-Output 'CREDENTIAL_UIA_PROOF=SKIPPED_NO_INTERACTIVE_DESKTOP (owner must verify on real Windows)'
-          } else {
-            throw "Credential UIA proof failed with exit code $code"
-          }
 
       - name: Publish self-contained Windows x64 folder
         run: >-

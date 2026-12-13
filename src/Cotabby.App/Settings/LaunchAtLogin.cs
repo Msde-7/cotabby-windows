@@ -4,60 +4,88 @@ using Microsoft.Win32;
 namespace Cotabby.App.Settings;
 
 /// <summary>
-/// HKCU Run key based launch-at-login. Mirrors the macOS port's
-/// <c>LaunchAtLoginService</c>: idempotent set/clear with a single boolean
-/// query for the current state.
+/// Launch at login through the per-user Run key, which needs no administrator rights. The entry
+/// points at the app's own exe and quotes the path so spaces survive.
 /// </summary>
-/// <remarks>
-/// Per-user (HKCU) so it works without admin. We point at the actual exe
-/// (not <c>dotnet.exe</c>) so a self-contained or framework-dependent build
-/// both behave correctly — and we quote the path to survive spaces.
-/// </remarks>
 public static class LaunchAtLogin
 {
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string ValueName = "Cotabby";
 
-    /// <summary>True if the Run entry currently points at this exe.</summary>
-    public static bool IsEnabled()
-    {
-        try
-        {
-            using var key = Registry.CurrentUser.OpenSubKey(RunKey, writable: false);
-            return key?.GetValue(ValueName) is string s && !string.IsNullOrWhiteSpace(s);
-        }
-        catch { return false; }
-    }
-
-    /// <summary>Apply the desired state. Returns true on success.</summary>
-    public static bool Set(bool enabled)
+    /// <summary>Applies the desired state. A registry that refuses the change leaves it as it was.</summary>
+    public static void Set(bool enabled)
     {
         try
         {
             using var key = Registry.CurrentUser.OpenSubKey(RunKey, writable: true)
                             ?? Registry.CurrentUser.CreateSubKey(RunKey, writable: true);
-            if (key is null) return false;
+            if (key is null) return;
             if (enabled)
             {
                 var exe = ResolveLaunchTarget();
-                if (string.IsNullOrEmpty(exe)) return false;
+                if (string.IsNullOrEmpty(exe)) return;
                 key.SetValue(ValueName, "\"" + exe + "\"", RegistryValueKind.String);
             }
             else
             {
                 key.DeleteValue(ValueName, throwOnMissingValue: false);
             }
-            return true;
         }
-        catch { return false; }
+        catch (Exception) { }
+    }
+
+    /// <summary>Whether the Run key has a Cotabby entry, or null when the registry cannot be read.</summary>
+    public static bool? IsRegistered()
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(RunKey, writable: false);
+            return key?.GetValue(ValueName) is not null;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Whether the Run key starts a Cotabby that is still on disk, or null when the registry cannot
+    /// be read. An entry left pointing into a build folder that was cleaned or moved counts as not
+    /// registered, so the startup check points it at this copy. One naming another copy that
+    /// exists, such as an installed build seen from a dev build, is left alone.
+    /// </summary>
+    public static bool? IsRegisteredToExistingApp()
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(RunKey, writable: false);
+            return key?.GetValue(ValueName) is string value && TargetPath(value) is { } exe && File.Exists(exe);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The program a Run value starts: the quoted path, or the text up to the first space.</summary>
+    public static string? TargetPath(string value)
+    {
+        value = value.Trim();
+        if (value.StartsWith('"'))
+        {
+            int end = value.IndexOf('"', 1);
+            return end > 1 ? value[1..end] : null;
+        }
+        int space = value.IndexOf(' ');
+        var path = space < 0 ? value : value[..space];
+        return path.Length > 0 ? path : null;
     }
 
     private static string? ResolveLaunchTarget()
     {
-        // Prefer the actual host exe (Cotabby.exe). When the app is launched
-        // via `dotnet run`, the main module path points at dotnet.exe; in that
-        // case fall back to a best-guess based on AppContext.BaseDirectory so
-        // the user at least gets a sensible Run entry for their build output.
+        // Under `dotnet run` the main module is dotnet.exe, so fall back to Cotabby.exe next to
+        // the app's assemblies. Without one nothing is registered, since dotnet.exe alone would
+        // start nothing at login.
         var main = System.Diagnostics.Process.GetCurrentProcess().MainModule?.FileName;
         if (!string.IsNullOrWhiteSpace(main) &&
             !Path.GetFileName(main).Equals("dotnet.exe", StringComparison.OrdinalIgnoreCase))
@@ -65,6 +93,6 @@ public static class LaunchAtLogin
             return main;
         }
         var guess = Path.Combine(AppContext.BaseDirectory, "Cotabby.exe");
-        return File.Exists(guess) ? guess : main;
+        return File.Exists(guess) ? guess : null;
     }
 }

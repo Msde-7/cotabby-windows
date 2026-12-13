@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net9.0-windows10.0.19041.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="coverlet.collector" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Cotabby.Core\Cotabby.Core.csproj" />
+    <ProjectReference Include="..\..\src\Cotabby.Inference\Cotabby.Inference.csproj" />
+    <ProjectReference Include="..\..\src\Cotabby.Win32\Cotabby.Win32.csproj" />
+    <ProjectReference Include="..\..\src\Cotabby.App\Cotabby.App.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -1,9 +1,6 @@
-using System.Diagnostics;
 using System.Runtime.InteropServices;
-using System.Text;
-using System.Threading;
 using Cotabby.Core.Input;
-using Cotabby.Win32.Interop;
+using Cotabby.Win32.Insertion;
 using Microsoft.Extensions.Logging;
 using static Cotabby.Win32.Interop.NativeMethods;
 
@@ -13,105 +10,107 @@ namespace Cotabby.Win32.Input;
 /// WH_KEYBOARD_LL implementation of <see cref="IKeyboardHook"/>.
 /// </summary>
 /// <remarks>
-/// Two invariants matter here:
-///
-/// 1. The hook callback must run on a thread with a message pump — Windows
-///    delivers WH_KEYBOARD_LL callbacks by posting into the installer thread's
-///    queue. We start a dedicated background thread, install the hook on it,
-///    and run GetMessage/DispatchMessage there so the callbacks actually fire.
-///    Installing on the UI thread works too but stalls when WPF is doing layout.
-///
-/// 2. The callback must return as fast as possible. Windows enforces a per-hook
-///    timeout (LowLevelHooksTimeout, default 300ms) and will silently unhook us
-///    if we miss it. The callback only normalizes the event and raises the
-///    public event synchronously — heavy work (LLM inference, UIA reads) must
-///    NOT happen on this stack; subscribers should hand off via a channel or
-///    SynchronizationContext.Post.
+/// Windows delivers the callbacks through the message queue of the thread that installed the
+/// hook, so the hook lives on a dedicated thread with its own message loop. The UI thread would
+/// stall the callbacks during layout. The thread runs at the highest priority so a busy machine
+/// does not push a callback past its deadline.
+/// <para>
+/// The callback must return quickly. Windows silently removes a hook that exceeds
+/// LowLevelHooksTimeout, which is 300 ms by default. Subscribers are called synchronously and
+/// must hand inference and UI Automation reads to another thread. A <see cref="HookWatchdog"/>
+/// notices a hook Windows dropped anyway and installs it again.
+/// </para>
+/// <para>
+/// While a handler's hold is on, every event the user types is kept back before any handler sees
+/// it, and sent again in order once the hold ends. See <see cref="KeyHold"/>.
+/// </para>
 /// </remarks>
 public sealed class KeyboardHook : IKeyboardHook
 {
-    // Escape hatch for automated end-to-end testing: SendInput sets LLKHF_INJECTED
-    // and we normally drop those events to avoid a Tab-accept feedback loop.
-    // The smoke harness needs the hook to observe synthesized typing, so it
-    // sets COTABBY_ALLOW_INJECTED=1 before launch. Never set this in production.
-    private static readonly bool AllowInjected =
-        Environment.GetEnvironmentVariable("COTABBY_ALLOW_INJECTED") == "1";
+    private static readonly TimeSpan StopTimeout = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan WatchdogPeriod = TimeSpan.FromSeconds(1);
+
+    /// <summary>Posted to the hook thread to install the hook again.</summary>
+    private const uint WM_REINSTALL_HOOK = WM_APP + 1;
 
     private readonly ILogger<KeyboardHook> _logger;
     private readonly object _gate = new();
+    private readonly HookWatchdog _watchdog = new();
 
     private Thread? _thread;
-    private uint _threadId;
+    private volatile uint _threadId;
     private IntPtr _hookHandle;
-    private LowLevelKeyboardProc? _proc; // pinned by holding the delegate ref
+    private IntPtr _rawInputWindow;
+    private LowLevelKeyboardProc? _proc; // Held so the delegate is not collected.
+    private Timer? _watchdogTimer;
     private bool _disposed;
     private volatile bool _running;
-    // WH_KEYBOARD_LL does not expose an auto-repeat bit. Repeated key-downs
-    // arrive before the matching key-up, so track Tab's physical down state on
-    // the hook thread and clear it when that key is released.
-    private bool _tabKeyDown;
 
-    // Keyboard state buffer reused across ToUnicodeEx calls. The hook fires from
-    // a single thread (the message-pump thread) so we don't need locking, but
-    // it's cleared per-call to keep the dead-key state from leaking across taps.
+    // Set between Start and Stop, so the watchdog can bring back a hook thread that died.
+    private volatile bool _wanted;
+
+    private long _callbacks;
+    private long _rawKeys;
+
+    private readonly KeyHold _hold;
+    private readonly HookRouter _router;
+
+    // The event the handlers are looking at, so a hold begun in a handler knows which key it swallowed.
+    private RawKey _raisingKey;
+    private bool _raising;
+    private volatile int _hookManagedThreadId;
+
+    // Buffers reused across ToUnicodeEx calls. Only the hook thread touches them.
     private readonly byte[] _keyState = new byte[256];
+    private readonly char[] _translated = new char[8];
 
-    public KeyboardHook(ILogger<KeyboardHook> logger) => _logger = logger;
+    // A dead key was typed and the character it combines with has not come yet.
+    private bool _afterDeadKey;
+
+    // The key being classified, read by one cached translate delegate instead of a closure per key.
+    private uint _pendingVk;
+    private uint _pendingScanCode;
+    private readonly Func<char> _translatePending;
+
+    public KeyboardHook(ILogger<KeyboardHook> logger)
+    {
+        _logger = logger;
+        _translatePending = () => Translate(_pendingVk, _pendingScanCode);
+        _hold = new KeyHold(new SendInputInjector(), logger: logger);
+        _router = new HookRouter(_hold);
+    }
 
     public event EventHandler<KeyEventArgs>? KeyEvent;
+
+    public IKeyHold BeginHold() =>
+        _hold.Begin(_raising && Environment.CurrentManagedThreadId == _hookManagedThreadId ? _raisingKey : null);
 
     public void Start()
     {
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+            _wanted = true;
             if (_running) return;
+
+            // A Stop that timed out left its thread running with WM_QUIT queued. A second hook
+            // installed beside it would see every key twice, so it must be gone first.
+            if (_thread is { IsAlive: true } stale && !stale.Join(StopTimeout))
+            {
+                throw new InvalidOperationException("The previous keyboard hook thread has not exited.");
+            }
+            _thread = null;
+            _threadId = 0;
             _running = true;
-            _tabKeyDown = false;
 
             var started = new ManualResetEventSlim(false);
             Exception? startError = null;
 
-            _thread = new Thread(() =>
-            {
-                try
-                {
-                    _threadId = GetCurrentThreadId();
-                    _proc = HookCallback;
-                    _hookHandle = SetWindowsHookEx(WH_KEYBOARD_LL, _proc, GetModuleHandle(null), 0);
-                    if (_hookHandle == IntPtr.Zero)
-                    {
-                        throw new InvalidOperationException(
-                            $"SetWindowsHookEx failed: {Marshal.GetLastWin32Error()}");
-                    }
-                    _logger.LogInformation(
-                        "Keyboard hook installed (thread {ThreadId}, allowInjected={Allow}).",
-                        _threadId, AllowInjected);
-                    started.Set();
-
-                    while (GetMessage(out MSG msg, IntPtr.Zero, 0, 0) > 0)
-                    {
-                        TranslateMessage(in msg);
-                        DispatchMessage(in msg);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    startError = ex;
-                    started.Set();
-                }
-                finally
-                {
-                    if (_hookHandle != IntPtr.Zero)
-                    {
-                        UnhookWindowsHookEx(_hookHandle);
-                        _hookHandle = IntPtr.Zero;
-                    }
-                }
-            })
+            _thread = new Thread(() => RunHookThread(started, error => startError = error))
             {
                 IsBackground = true,
                 Name = "Cotabby.KeyboardHook",
+                Priority = ThreadPriority.Highest,
             };
 
             _thread.Start();
@@ -119,8 +118,13 @@ public sealed class KeyboardHook : IKeyboardHook
             if (startError is not null)
             {
                 _running = false;
+                _wanted = false;
+                _thread.Join(StopTimeout);
+                _thread = null;
                 throw startError;
             }
+
+            _watchdogTimer ??= new Timer(_ => CheckHook(), null, WatchdogPeriod, WatchdogPeriod);
         }
     }
 
@@ -128,6 +132,11 @@ public sealed class KeyboardHook : IKeyboardHook
     {
         lock (_gate)
         {
+            _wanted = false;
+            _watchdogTimer?.Dispose();
+            _watchdogTimer = null;
+            // With no hook to hold them, held keys go to the host now.
+            _hold.ReleaseAll();
             if (!_running) return;
             _running = false;
 
@@ -135,10 +144,15 @@ public sealed class KeyboardHook : IKeyboardHook
             {
                 PostThreadMessage(_threadId, WM_QUIT, IntPtr.Zero, IntPtr.Zero);
             }
-            _thread?.Join(TimeSpan.FromSeconds(2));
+            if (_thread?.Join(StopTimeout) == false)
+            {
+                // The thread is stuck in a callback and will exit when it returns. It stays
+                // referenced so Start waits for it instead of installing a second hook.
+                _logger.LogWarning("Keyboard hook thread did not exit within {Timeout}.", StopTimeout);
+                return;
+            }
             _thread = null;
             _threadId = 0;
-            _tabKeyDown = false;
             _logger.LogInformation("Keyboard hook removed.");
         }
     }
@@ -148,34 +162,175 @@ public sealed class KeyboardHook : IKeyboardHook
         if (_disposed) return;
         _disposed = true;
         Stop();
+        _hold.Dispose();
+    }
+
+    private void RunHookThread(ManualResetEventSlim started, Action<Exception> fail)
+    {
+        try
+        {
+            _threadId = GetCurrentThreadId();
+            _hookManagedThreadId = Environment.CurrentManagedThreadId;
+            _proc = HookCallback;
+            _hookHandle = SetWindowsHookEx(WH_KEYBOARD_LL, _proc, GetModuleHandle(null), 0);
+            if (_hookHandle == IntPtr.Zero)
+            {
+                throw new InvalidOperationException(
+                    $"SetWindowsHookEx failed: {Marshal.GetLastWin32Error()}");
+            }
+            bool watched = RegisterRawKeyboard();
+            _logger.LogInformation(
+                "Keyboard hook installed (thread {ThreadId}, watchdog={Watched}).", _threadId, watched);
+            started.Set();
+
+            while (true)
+            {
+                int result = GetMessage(out MSG msg, IntPtr.Zero, 0, 0);
+                if (result == 0) break;
+                if (result == -1)
+                {
+                    // The loop cannot continue, so the hook is marked stopped and the watchdog starts
+                    // a fresh thread.
+                    _logger.LogError("Keyboard hook message loop failed: {Error}.", Marshal.GetLastWin32Error());
+                    _running = false;
+                    break;
+                }
+                if (msg.hwnd == IntPtr.Zero && msg.message == WM_REINSTALL_HOOK)
+                {
+                    ReinstallHook();
+                    continue;
+                }
+                if (msg.message == WM_INPUT) Interlocked.Increment(ref _rawKeys);
+                TranslateMessage(in msg);
+                DispatchMessage(in msg);
+            }
+        }
+        catch (Exception ex)
+        {
+            if (started.IsSet)
+            {
+                _logger.LogError(ex, "Keyboard hook thread failed.");
+                _running = false;
+            }
+            else
+            {
+                fail(ex);
+                started.Set();
+            }
+        }
+        finally
+        {
+            if (_hookHandle != IntPtr.Zero)
+            {
+                UnhookWindowsHookEx(_hookHandle);
+                _hookHandle = IntPtr.Zero;
+            }
+            UnregisterRawKeyboard();
+        }
     }
 
     /// <summary>
-    /// Test backdoor: raise a synthetic <see cref="IKeyboardHook.KeyEvent"/> as if
-    /// the OS hook had fired. Used by the App's self-test when the sandbox blocks
-    /// SendInput so we can still exercise the coordinator end-to-end. Never call
-    /// from production code paths.
+    /// Has raw keyboard input delivered to a message-only window on the hook thread, so the
+    /// watchdog can count keys without the hook. False when that is unavailable, which leaves the
+    /// hook unwatched.
     /// </summary>
-    public void FireSyntheticKey(KeyboardEvent ev)
+    private bool RegisterRawKeyboard()
     {
-        var args = new KeyEventArgs(ev);
-        KeyEvent?.Invoke(this, args);
+        // "Message" is the system class for message-only windows. WM_INPUT is posted, so the
+        // message loop counts it before the class's default procedure cleans it up.
+        _rawInputWindow = CreateWindowEx(
+            0, "Message", null, 0, 0, 0, 0, 0, HWND_MESSAGE, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+        if (_rawInputWindow == IntPtr.Zero)
+        {
+            _logger.LogWarning("Keyboard hook watchdog is off: no message window ({Error}).", Marshal.GetLastWin32Error());
+            return false;
+        }
+        var device = new RAWINPUTDEVICE
+        {
+            usUsagePage = HID_USAGE_PAGE_GENERIC,
+            usUsage = HID_USAGE_GENERIC_KEYBOARD,
+            dwFlags = RIDEV_INPUTSINK,
+            hwndTarget = _rawInputWindow,
+        };
+        if (RegisterRawInputDevices([device], 1, (uint)Marshal.SizeOf<RAWINPUTDEVICE>())) return true;
+        _logger.LogWarning("Keyboard hook watchdog is off: raw input unavailable ({Error}).", Marshal.GetLastWin32Error());
+        DestroyWindow(_rawInputWindow);
+        _rawInputWindow = IntPtr.Zero;
+        return false;
     }
 
-    private IntPtr HookCallback(int nCode, IntPtr wParam, IntPtr lParam)
+    private void UnregisterRawKeyboard()
     {
+        if (_rawInputWindow == IntPtr.Zero) return;
+        var device = new RAWINPUTDEVICE
+        {
+            usUsagePage = HID_USAGE_PAGE_GENERIC,
+            usUsage = HID_USAGE_GENERIC_KEYBOARD,
+            dwFlags = RIDEV_REMOVE,
+            hwndTarget = IntPtr.Zero,
+        };
+        RegisterRawInputDevices([device], 1, (uint)Marshal.SizeOf<RAWINPUTDEVICE>());
+        DestroyWindow(_rawInputWindow);
+        _rawInputWindow = IntPtr.Zero;
+    }
+
+    /// <summary>
+    /// Runs on the hook thread between callbacks. The new hook goes in before the old one comes
+    /// out, so no key slips past in between. Unhooking a hook Windows already removed fails
+    /// harmlessly.
+    /// </summary>
+    private void ReinstallHook()
+    {
+        var fresh = SetWindowsHookEx(WH_KEYBOARD_LL, _proc!, GetModuleHandle(null), 0);
+        if (fresh == IntPtr.Zero)
+        {
+            _logger.LogError("Reinstalling the keyboard hook failed: {Error}.", Marshal.GetLastWin32Error());
+            return;
+        }
+        if (_hookHandle != IntPtr.Zero) UnhookWindowsHookEx(_hookHandle);
+        _hookHandle = fresh;
+        _router.HeldKeys.Clear();
+        _logger.LogInformation("Keyboard hook reinstalled.");
+    }
+
+    /// <summary>Runs on a timer thread once a period.</summary>
+    private void CheckHook()
+    {
+        try
+        {
+            if (!_running)
+            {
+                if (_wanted && !_disposed)
+                {
+                    _logger.LogWarning("Keyboard hook thread ended unexpectedly. Starting it again.");
+                    Start();
+                }
+                return;
+            }
+
+            bool dropped;
+            lock (_watchdog) dropped = _watchdog.Check(Interlocked.Read(ref _callbacks), Interlocked.Read(ref _rawKeys));
+            if (!dropped) return;
+            _logger.LogWarning(
+                "Keyboard hook heard no keys while the keyboard was in use. Windows likely removed it after a slow " +
+                "callback, or an elevated window has focus. Reinstalling it.");
+            if (_threadId != 0) PostThreadMessage(_threadId, WM_REINSTALL_HOOK, IntPtr.Zero, IntPtr.Zero);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Keyboard hook watchdog failed.");
+        }
+    }
+
+    private unsafe IntPtr HookCallback(int nCode, IntPtr wParam, IntPtr lParam)
+    {
+        Interlocked.Increment(ref _callbacks);
         if (nCode < 0) return CallNextHookEx(IntPtr.Zero, nCode, wParam, lParam);
 
         try
         {
-            var data = Marshal.PtrToStructure<KBDLLHOOKSTRUCT>(lParam);
-
-            // Ignore events we synthesize ourselves. SendInput sets LLKHF_INJECTED,
-            // and re-entering acceptance would amplify a tab-to-accept loop.
-            if ((data.flags & LLKHF_INJECTED) != 0 && !AllowInjected)
-            {
-                return CallNextHookEx(IntPtr.Zero, nCode, wParam, lParam);
-            }
+            var data = *(KBDLLHOOKSTRUCT*)lParam;
+            var mark = MarkOf(data);
 
             int msg = (int)wParam;
             bool isDown = msg is WM_KEYDOWN or WM_SYSKEYDOWN;
@@ -185,43 +340,42 @@ public sealed class KeyboardHook : IKeyboardHook
                 return CallNextHookEx(IntPtr.Zero, nCode, wParam, lParam);
             }
 
-            var (kind, ch) = Classify(data.vkCode, data.scanCode);
-            bool isAutorepeat = kind == KeyKind.Tab && isDown && _tabKeyDown;
-            if (kind == KeyKind.Tab)
+            var raw = new RawKey((int)data.vkCode, (int)data.scanCode, isUp, (data.flags & LLKHF_EXTENDED) != 0);
+            switch (_router.Route(raw, mark, data.time, out bool isRepeat))
             {
-                _tabKeyDown = isDown;
+                case HookStep.Pass:
+                    return CallNextHookEx(IntPtr.Zero, nCode, wParam, lParam);
+                case HookStep.Suppress:
+                    return new IntPtr(1);
             }
-            bool nonShiftMod = (GetKeyState(VK_CONTROL) & 0x8000) != 0
-                || (GetKeyState(VK_MENU) & 0x8000) != 0
-                || (GetKeyState(VK_LWIN) & 0x8000) != 0
-                || (GetKeyState(VK_RWIN) & 0x8000) != 0;
-            // Shift is read separately: Shift+Tab is a distinct binding from Tab,
-            // so the coordinator must be able to tell them apart. One GetKeyState
-            // call, no allocation, no UIA — the hook stack stays O(1).
-            bool shiftMod = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+
+            _pendingVk = data.vkCode;
+            _pendingScanCode = data.scanCode;
+            var key = KeyClassifier.Classify((int)data.vkCode, CurrentModifiers(), isDown, _translatePending);
 
             var evt = new KeyboardEvent
             {
-                Kind = kind,
-                Character = ch,
-                HasNonShiftModifier = nonShiftMod,
-                HasShiftModifier = shiftMod,
+                Kind = key.Kind,
+                Character = key.Character,
                 IsKeyDown = isDown,
-                IsAutorepeat = isAutorepeat,
-                ForegroundProcessId = ForegroundProcessId(),
-                ForegroundWindowHandle = GetForegroundWindow().ToInt64(),
+                VirtualKey = (int)data.vkCode,
+                Modifiers = key.Modifiers,
+                IsRepeat = isRepeat,
+                IsReplay = mark == InputMark.Replay,
             };
 
             var args = new KeyEventArgs(evt);
+            _raisingKey = raw;
+            _raising = true;
             try
             {
-                KeyEvent?.Invoke(this, args);
+                Raise(args);
             }
-            catch (Exception ex)
+            finally
             {
-                _logger.LogError(ex, "KeyEvent subscriber threw — swallowing to keep hook alive.");
-                Debug.WriteLine($"KeyboardHook subscriber error: {ex}");
+                _raising = false;
             }
+            if (isDown) KeyTranslation.Handled((int)data.vkCode, args.Suppress, ref _afterDeadKey);
 
             if (args.Suppress)
             {
@@ -237,54 +391,77 @@ public sealed class KeyboardHook : IKeyboardHook
         return CallNextHookEx(IntPtr.Zero, nCode, wParam, lParam);
     }
 
-    private static int ForegroundProcessId()
+    /// <summary>
+    /// Calls each subscriber on its own. A plain multicast invoke stops at the first throwing
+    /// handler, and the later ones, among them the coordinator that swallows the accept key,
+    /// would never see the key.
+    /// </summary>
+    private void Raise(KeyEventArgs args)
     {
-        IntPtr foreground = GetForegroundWindow();
-        if (foreground == IntPtr.Zero) return 0;
-        GetWindowThreadProcessId(foreground, out uint processId);
-        return unchecked((int)processId);
-    }
-
-    private (KeyKind kind, char ch) Classify(uint vk, uint scanCode)
-    {
-        switch (vk)
+        if (KeyEvent is not { } handlers) return;
+        foreach (var handler in handlers.GetInvocationList())
         {
-            case VK_TAB: return (KeyKind.Tab, '\0');
-            case VK_ESCAPE: return (KeyKind.Escape, '\0');
-            case VK_RETURN: return (KeyKind.Enter, '\0');
-            case VK_BACK: return (KeyKind.Backspace, '\0');
-            case VK_DELETE: return (KeyKind.Delete, '\0');
-            case VK_LEFT or VK_RIGHT or VK_UP or VK_DOWN
-                or VK_HOME or VK_END or VK_PRIOR or VK_NEXT:
-                return (KeyKind.Arrow, '\0');
-            case VK_SHIFT or VK_CONTROL or VK_MENU or VK_LWIN or VK_RWIN:
-                return (KeyKind.Other, '\0');
-        }
-
-        // Translate to a printable character honoring the current keyboard layout
-        // and modifier state. Skip ToUnicodeEx if any non-shift modifier is held —
-        // we don't want Ctrl+A to surface as 'a' for the coordinator.
-        if ((GetKeyState(VK_CONTROL) & 0x8000) != 0
-            || (GetKeyState(VK_MENU) & 0x8000) != 0
-            || (GetKeyState(VK_LWIN) & 0x8000) != 0
-            || (GetKeyState(VK_RWIN) & 0x8000) != 0)
-        {
-            return (KeyKind.Other, '\0');
-        }
-
-        Array.Clear(_keyState);
-        GetKeyboardState(_keyState);
-        var layout = GetKeyboardLayout(0);
-        var buf = new StringBuilder(8);
-        int count = ToUnicodeEx(vk, scanCode, _keyState, buf, buf.Capacity, 0, layout);
-        if (count > 0 && buf.Length > 0)
-        {
-            char c = buf[0];
-            if (!char.IsControl(c))
+            try
             {
-                return (KeyKind.Character, c);
+                ((EventHandler<KeyEventArgs>)handler)(this, args);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "A KeyEvent subscriber threw. The other subscribers still see the key.");
             }
         }
-        return (KeyKind.Other, '\0');
+    }
+
+    /// <summary>
+    /// Cotabby's own SendInput is marked. Input that other software injects is a person typing
+    /// through it and is handled like a key press.
+    /// </summary>
+    private static InputMark MarkOf(in KBDLLHOOKSTRUCT data)
+    {
+        if ((data.flags & LLKHF_INJECTED) == 0) return InputMark.None;
+        if (data.dwExtraInfo == CotabbyInputMarker) return InputMark.Input;
+        if (data.dwExtraInfo == CotabbyRestoreMarker) return InputMark.Restore;
+        if (data.dwExtraInfo == CotabbyReplayMarker) return InputMark.Replay;
+        return InputMark.None;
+    }
+
+    /// <summary>Sends held keys with SendInput.</summary>
+    private sealed class SendInputInjector : IKeyInjector
+    {
+        public int Replay(ReadOnlySpan<RawKey> keys) => KeySender.Replay(keys);
+
+        public int Pass(ReadOnlySpan<RawKey> keys) => KeySender.PassThrough(keys);
+    }
+
+    private static KeyModifiers CurrentModifiers()
+    {
+        var modifiers = KeyModifiers.None;
+        if (IsDown(VK_CONTROL)) modifiers |= KeyModifiers.Control;
+        if (IsDown(VK_MENU)) modifiers |= KeyModifiers.Alt;
+        if (IsDown(VK_SHIFT)) modifiers |= KeyModifiers.Shift;
+        if (IsDown(VK_LWIN) || IsDown(VK_RWIN)) modifiers |= KeyModifiers.Win;
+        return modifiers;
+    }
+
+    private const uint VK_PACKET = 0xE7;
+
+    private static bool IsDown(int vk) => (GetKeyState(vk) & 0x8000) != 0;
+
+    /// <summary>
+    /// The character the foreground window's layout gives the key, or '\0'. The hook thread's own
+    /// layout never follows an input language switch.
+    /// </summary>
+    private char Translate(uint vk, uint scanCode)
+    {
+        // The touch keyboard, the emoji panel and text-sending tools type through VK_PACKET, which
+        // carries the UTF-16 unit in the scan code. Half of a surrogate pair is no character alone.
+        if (vk == VK_PACKET) return KeyTranslation.FromPacket((char)(scanCode & 0xFFFF));
+        GetKeyboardState(_keyState);
+        var layout = GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), out _));
+        // The state is kept so the host still applies a dead key, which also means the key after
+        // it translates here as its plain letter while the host shows an accented one.
+        int count = ToUnicodeEx(
+            vk, scanCode, _keyState, _translated, _translated.Length, TOUNICODE_KEEP_STATE, layout);
+        return KeyTranslation.FromLayout(count, _translated[0], ref _afterDeadKey);
     }
 }

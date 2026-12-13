@@ -1,93 +1,173 @@
 using System.IO;
-using System.Text;
-using Cotabby.Core.Support;
 using Microsoft.Extensions.Logging;
 
 namespace Cotabby.App.Hosting;
 
-/// <summary>Bounded, sanitized, synchronous local diagnostics. IO failure disables this sink.</summary>
+/// <summary>
+/// Append-only single-file logger, so diagnostics land at a known path without redirecting
+/// stdout. There is no batching. Every call writes and flushes under one lock, which keeps lines
+/// from different threads whole. Once the file grows past its limit it is renamed to
+/// cotabby.old.log, replacing the one before, and a new file starts.
+/// </summary>
 public sealed class FileLoggerProvider : ILoggerProvider
 {
-    private readonly string _path;
-    private readonly Func<LogLevel> _minimumLevel;
-    private readonly long _maxBytes;
-    private readonly int _maxFiles;
-    private readonly object _gate = new();
-    private StreamWriter? _writer;
-    private bool _disposed;
+    private const long DefaultMaxBytes = 5 * 1024 * 1024;
 
-    public FileLoggerProvider(string path, Func<LogLevel>? minimumLevel = null,
-        long maxBytes = 8 * 1024 * 1024, int maxFiles = 3)
+    private readonly object _gate = new();
+    private readonly long _maxBytes;
+    private readonly string[] _paths;
+    private StreamWriter? _writer;
+
+    /// <summary>How long after a failed rotation the next one is tried.</summary>
+    private static readonly TimeSpan RotationRetryDelay = TimeSpan.FromMinutes(1);
+    private readonly TimeProvider _time;
+    private DateTimeOffset _rotationRetryAt = DateTimeOffset.MinValue;
+
+    /// <summary>
+    /// Opens the log. Never throws: when another process holds the file the log goes to
+    /// cotabby.alt.log, and when that fails too, nowhere.
+    /// </summary>
+    public FileLoggerProvider(string path, long maxBytes = DefaultMaxBytes, TimeProvider? time = null)
     {
-        _path = path;
-        _minimumLevel = minimumLevel ?? (() => LogLevel.Information);
-        // A hand-edited zero/negative cap must not silently shrink the log to
-        // nothing; fall back to the shipped default instead.
-        _maxBytes = maxBytes <= 0 ? 8 * 1024 * 1024 : Math.Clamp(maxBytes, 256, 64 * 1024 * 1024);
-        _maxFiles = Math.Clamp(maxFiles, 1, 10);
+        _maxBytes = maxBytes;
+        _time = time ?? TimeProvider.System;
+        _paths = [path, Path.ChangeExtension(path, ".alt.log")];
         try
         {
             var dir = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            Open();
         }
-        catch (Exception) { Disable(); }
-    }
-
-    private void Open() => _writer = new StreamWriter(new FileStream(
-        _path, FileMode.Append, FileAccess.Write, FileShare.Read), new UTF8Encoding(false)) { AutoFlush = true };
-
-    private void Disable()
-    {
-        try { _writer?.Dispose(); } catch (Exception) { }
-        _writer = null;
-    }
-
-    private void Rotate()
-    {
-        _writer!.Dispose();
-        _writer = null;
-        for (int i = _maxFiles; i >= 1; i--)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            string destination = _path + "." + i;
-            string source = i == 1 ? _path : _path + "." + (i - 1);
-            if (File.Exists(source)) File.Move(source, destination, overwrite: true);
+            // Opening the file below fails too, and the app runs without a log.
         }
-        Open();
+        _writer = OpenFirstAvailable();
     }
 
-    public ILogger CreateLogger(string categoryName) => new FileLogger(this, categoryName);
+    public ILogger CreateLogger(string categoryName) => new FileLogger(categoryName, this);
+
+    private bool IsOpen
+    {
+        get
+        {
+            lock (_gate) return _writer is not null;
+        }
+    }
+
+    /// <summary>The file lines go to now, which is cotabby.alt.log while another process holds the log, or null when there is none.</summary>
+    public string? CurrentPath
+    {
+        get
+        {
+            lock (_gate) return (_writer?.BaseStream as FileStream)?.Name;
+        }
+    }
+
+    /// <summary>Writes one line, or drops it once the provider is disposed, so late messages at shutdown never throw.</summary>
+    private void Write(string line)
+    {
+        lock (_gate)
+        {
+            if (_writer is not { } writer) return;
+            try
+            {
+                writer.WriteLine(line);
+                // A tray app can run for weeks, so the log is also rotated while it runs.
+                if (writer.BaseStream.Position < _maxBytes || !RotationDue) return;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // A full disk drops the line. Logging must never take the caller down.
+                return;
+            }
+            _writer = null;
+            try
+            {
+                writer.Dispose();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Every line was flushed as it was written, so closing loses nothing.
+            }
+            _writer = OpenFirstAvailable();
+        }
+    }
+
+    private StreamWriter? OpenFirstAvailable()
+    {
+        foreach (var path in _paths)
+        {
+            if (Open(path) is { } writer) return writer;
+        }
+        return null;
+    }
+
+    private StreamWriter? Open(string path)
+    {
+        try
+        {
+            // The log is for diagnosing recent sessions, so it starts over once it has grown large.
+            if (File.Exists(path) && new FileInfo(path).Length >= _maxBytes && RotationDue) Rotate(path);
+            return new StreamWriter(new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read))
+            {
+                AutoFlush = true,
+            };
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>False for a while after a rotation failed, so a held file is not closed and reopened for every line.</summary>
+    private bool RotationDue => _time.GetUtcNow() >= _rotationRetryAt;
+
+    private void Rotate(string path)
+    {
+        try
+        {
+            File.Move(path, Path.ChangeExtension(path, ".old.log"), overwrite: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Another process holds the file. It keeps growing until a later rotation can rename it.
+            _rotationRetryAt = _time.GetUtcNow() + RotationRetryDelay;
+        }
+    }
 
     public void Dispose()
     {
-        lock (_gate) { _disposed = true; Disable(); }
+        lock (_gate)
+        {
+            _writer?.Dispose();
+            _writer = null;
+        }
     }
 
-    private sealed class FileLogger(FileLoggerProvider owner, string category) : ILogger
+    private sealed class FileLogger(string category, FileLoggerProvider owner) : ILogger
     {
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
-        public bool IsEnabled(LogLevel level) => level != LogLevel.None && level >= owner._minimumLevel();
+        public bool IsEnabled(LogLevel logLevel) => logLevel >= LogLevel.Debug && owner.IsOpen;
 
-        public void Log<TState>(LogLevel level, EventId eventId, TState state,
+        public void Log<TState>(
+            LogLevel logLevel, EventId eventId, TState state,
             Exception? exception, Func<TState, Exception?, string> formatter)
         {
-            if (!IsEnabled(level)) return;
-            lock (owner._gate)
-            {
-                if (owner._disposed || owner._writer is null) return;
-                try
-                {
-                    string line = SecretSanitizer.Sanitize($"{DateTime.Now:HH:mm:ss.fff} {level}: {category}[{eventId.Id}] {formatter(state, exception)}" +
-                        (exception is null ? "" : $" :: {exception}"));
-                    // A single huge record must not defeat the disk bound.
-                    if (Encoding.UTF8.GetByteCount(line + Environment.NewLine) > owner._maxBytes)
-                        line = "[oversized diagnostic suppressed]";
-                    int bytes = Encoding.UTF8.GetByteCount(line + Environment.NewLine);
-                    if (owner._writer.BaseStream.Length + bytes > owner._maxBytes) owner.Rotate();
-                    owner._writer!.WriteLine(line);
-                }
-                catch (Exception) { owner.Disable(); }
-            }
+            if (!IsEnabled(logLevel)) return;
+            var line = $"{DateTime.Now:HH:mm:ss.fff} {ShortLevel(logLevel)}: {category}[{eventId.Id}] {formatter(state, exception)}";
+            if (exception is not null) line += $" :: {exception}";
+            owner.Write(line);
         }
+
+        private static string ShortLevel(LogLevel l) => l switch
+        {
+            LogLevel.Trace => "trce",
+            LogLevel.Debug => "dbug",
+            LogLevel.Information => "info",
+            LogLevel.Warning => "warn",
+            LogLevel.Error => "fail",
+            LogLevel.Critical => "crit",
+            _ => "info",
+        };
     }
 }

@@ -1,48 +1,64 @@
-using Cotabby.Core.Focus;
-
 namespace Cotabby.Core.Suggestions;
 
 /// <summary>
-/// The state of one in-flight or visible suggestion. Immutable — every state
-/// transition (token arrival, user keystroke, accept, cancel) produces a fresh
-/// instance, so the coordinator can compare-and-swap without races against the
-/// generation task.
+/// One visible suggestion. Immutable, so every transition (typing through it,
+/// accepting part of it) produces a fresh instance.
 /// </summary>
+/// <remarks>
+/// The prediction and what is offered are kept apart. An uncertain word ending can be offered
+/// on its own while the words after it wait, and with following words off only one acceptance
+/// chunk shows at a time. Consuming what is shown reveals more without another request.
+/// </remarks>
 public sealed record SuggestionSession
 {
-    /// <summary>Correlation id mirrored from <see cref="SuggestionRequest.RequestId"/>.</summary>
     public required string RequestId { get; init; }
 
-    /// <summary>Element handle of the field this session targets.</summary>
-    public required object ElementHandle { get; init; }
-
-    /// <summary>Stable field identity captured when the request was created.</summary>
-    public string? StableFieldIdentity { get; init; }
-
-    /// <summary>Credential policy captured from focus metadata before payload reads.</summary>
-    public bool IsCredentialField { get; init; }
-
-    /// <summary>The full prefix as it stood when the session began.</summary>
-    public required string OriginalPrefix { get; init; }
-
-    /// <summary>The characters the user has typed since the session began that
-    /// matched the suggestion. Stored as a count, not a copy of the substring,
-    /// because the live <see cref="VisibleText"/> already encodes the same fact.</summary>
-    public required int ConsumedChars { get; init; }
-
-    /// <summary>The portion of the streamed suggestion still pending presentation.</summary>
-    public required string VisibleText { get; init; }
+    /// <summary>The predicted text not yet typed or accepted, including words not offered yet.</summary>
+    public required string PredictedText { get; init; }
 
     /// <summary>
-    /// Best-known text before the caret for this session, including matched
-    /// user input and confirmed Cotabby insertions. UIA can lag behind an insert;
-    /// spacing normalization must not roll back to an older snapshot.
+    /// How much of <see cref="PredictedText"/> makes up the first offer, usually a word ending.
+    /// Null puts no limit on it.
     /// </summary>
-    public string KnownPrecedingText { get; init; } = string.Empty;
+    public int? FirstOfferLength { get; init; }
 
-    /// <summary>True once the engine signaled the final chunk.</summary>
-    public required bool IsComplete { get; init; }
+    /// <summary>False offers one acceptance chunk at a time from the prediction.</summary>
+    public bool ShowFollowingWords { get; init; } = true;
 
-    /// <summary>Anchor rect (caret screen rect at request time) used by the overlay.</summary>
-    public required ScreenRect AnchorRect { get; init; }
+    /// <summary>Whether a word's trailing punctuation shows with it when one chunk shows at a time.</summary>
+    public bool AcceptPunctuationWithWord { get; init; } = true;
+
+    /// <summary>Set when the session offers a spelling fix instead of a continuation.</summary>
+    public TypoCorrection? Correction { get; init; }
+
+    /// <summary>The part of the prediction offered now. Only this may be accepted.</summary>
+    public string VisibleText
+    {
+        get
+        {
+            string available = FirstOfferLength is { } limit && limit < PredictedText.Length
+                ? PredictedText[..limit]
+                : PredictedText;
+            if (ShowFollowingWords || Correction is not null) return available;
+            string chunk = AcceptanceChunker.NextChunk(available, AcceptPunctuationWithWord);
+            return chunk.Length > 0 ? chunk : available;
+        }
+    }
+
+    /// <summary>A whitespace-only tail has nothing left worth showing.</summary>
+    public bool IsExhausted => string.IsNullOrWhiteSpace(PredictedText);
+
+    /// <summary>The session after <paramref name="count"/> characters were typed or accepted.</summary>
+    public SuggestionSession Advancing(int count)
+    {
+        count = Math.Clamp(count, 0, PredictedText.Length);
+        return this with
+        {
+            PredictedText = PredictedText[count..],
+            FirstOfferLength = FirstOfferLength is { } limit && limit > count ? limit - count : null,
+        };
+    }
 }
+
+/// <summary>A misspelled word before the caret and its fix. Accepting swaps them as one unit.</summary>
+public sealed record TypoCorrection(string Word, string CorrectedWord);

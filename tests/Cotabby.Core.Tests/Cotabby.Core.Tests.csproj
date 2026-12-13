@@ -2,16 +2,14 @@
 
   <PropertyGroup>
     <TargetFramework>net9.0</TargetFramework>
-    <ImplicitUsings>enable</ImplicitUsings>
-    <Nullable>enable</Nullable>
     <IsPackable>false</IsPackable>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="coverlet.collector" Version="6.0.2" />
-    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.12.0" />
-    <PackageReference Include="xunit" Version="2.9.2" />
-    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
+    <PackageReference Include="coverlet.collector" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" />
   </ItemGroup>
 
   <ItemGroup>
@@ -21,19 +19,6 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Cotabby.Core\Cotabby.Core.csproj" />
     <ProjectReference Include="..\..\src\Cotabby.Inference\Cotabby.Inference.csproj" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <Compile Include="..\..\src\Cotabby.App\Power\LowPowerModeMonitor.cs" Link="LowPowerModeMonitor.cs" />
-    <Compile Include="..\..\src\Cotabby.App\Hosting\SanitizingLoggerProvider.cs" Link="SanitizingLoggerProvider.cs" />
-    <Compile Include="..\..\src\Cotabby.App\Hosting\FileLoggerProvider.cs" Link="FileLoggerProvider.cs" />
-    <Compile Include="..\..\src\Cotabby.App\Settings\AppSettings.cs" Link="AppSettings.cs" />
-    <EmbeddedResource Include="..\..\src\Cotabby.App\UI\SettingsWindow.xaml">
-      <LogicalName>Cotabby.SettingsWindow.xaml</LogicalName>
-    </EmbeddedResource>
-    <EmbeddedResource Include="..\..\src\Cotabby.App\UI\WelcomeWindow.xaml">
-      <LogicalName>Cotabby.WelcomeWindow.xaml</LogicalName>
-    </EmbeddedResource>
   </ItemGroup>
 
 </Project>

@@ -1,263 +1,661 @@
-using System.IO;
 using System.Net.Http;
-using System.Threading;
+using Cotabby.App.Emoji;
+using Cotabby.App.Macros;
 using Cotabby.App.Overlay;
-using Cotabby.App.Power;
 using Cotabby.App.Settings;
+using Cotabby.App.UI.Controls;
+using Cotabby.Core.Context;
 using Cotabby.Core.Focus;
+using Cotabby.Core.History;
 using Cotabby.Core.Input;
 using Cotabby.Core.Insertion;
+using Cotabby.Core.Metrics;
 using Cotabby.Core.Models;
-using Cotabby.Core.Overlay;
+using Cotabby.Core.Spelling;
 using Cotabby.Core.Suggestions;
 using Cotabby.Inference;
+using Cotabby.Inference.OpenAICompatible;
+using Cotabby.Win32.Clipboard;
 using Cotabby.Win32.Focus;
 using Cotabby.Win32.Input;
 using Cotabby.Win32.Insertion;
-using Microsoft.Extensions.DependencyInjection;
+using Cotabby.Win32.Power;
+using Cotabby.Win32.Security;
+using Cotabby.Win32.Spelling;
+using Cotabby.Win32.Text;
+using Cotabby.Win32.Visual;
 using Microsoft.Extensions.Logging;
+using Microsoft.Win32;
 
 namespace Cotabby.App.Hosting;
 
 /// <summary>
-/// Composition root. Mirrors the macOS port's <c>CotabbyAppEnvironment</c>:
-/// constructs the long-lived object graph once at startup so SwiftUI / WPF
-/// views never instantiate services themselves.
+/// Composition root. Builds the long-lived object graph once at startup and
+/// pushes settings changes into it.
 /// </summary>
 public sealed class AppHost : IAsyncDisposable
 {
-    public IServiceProvider Services { get; }
+    public static string LogPath { get; } = System.IO.Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Cotabby", "logs", "cotabby.log");
+
+    /// <summary>The log file in use, which is cotabby.alt.log while another process, such as a second copy, holds <see cref="LogPath"/>.</summary>
+    public string ActiveLogPath => _fileLog.CurrentPath ?? LogPath;
+
+    /// <summary>Debug logs include typed and suggested text, so they are opt-in.</summary>
+    private static readonly bool DebugLogging = Environment.GetEnvironmentVariable("COTABBY_DEBUG_LOG") == "1";
+
+    private readonly FileLoggerProvider _fileLog;
+    private readonly ILoggerFactory _loggers;
+    private readonly HttpClient _http;
+    private readonly KeyboardHook _hook;
+    private readonly SwitchableFocusTracker _focus;
+    private readonly SuggestionEngineRouter _router;
+    private readonly SynchronizationContext _ui;
+    private readonly ILogger _logger;
+    private readonly GhostOverlayWindow _macroPreview;
+    private readonly SymSpellCorrector _spelling;
+    private readonly BatterySaverMonitor _batterySaver = new();
+    private readonly GhostOverlayWindow _overlay;
+    private readonly MacroController _macros;
+    private readonly OpenAICompatibleSuggestionEngine _endpoint;
+    private readonly ScreenContextSource? _screenContext;
+    private bool? _launchAtLoginApplied;
+
+    /// <summary>How long settings must stay unchanged before they are written.</summary>
+    private static readonly TimeSpan SaveDelay = TimeSpan.FromMilliseconds(500);
+    private readonly Timer _saveTimer;
+    private bool _savePending;
+
+    /// <summary>Fires when a timed pause ends, so focus tracking starts again.</summary>
+    private readonly Timer _pauseEndTimer;
+    /// <summary>Guards the timers against a change arriving after shutdown disposed them.</summary>
+    private readonly object _timerGate = new();
+    private bool _disposed;
+    /// <summary>Whether focus should be tracked, as last applied. Read by the background switch.</summary>
+    private volatile bool _focusTracked = true;
+
+    /// <summary>False when Windows has no OCR language for the user's languages, so screen context cannot run.</summary>
+    public bool ScreenContextAvailable { get; }
+
     public SuggestionCoordinator Coordinator { get; }
     public LlamaRuntimeManager Runtime { get; }
     public ModelDownloader Downloader { get; }
     public SettingsStore SettingsStore { get; }
-    public AppSettings Settings { get; }
-    public GhostOverlayWindow Overlay { get; }
+    public AppSettings Settings { get; private set; }
+    public EmojiPickerController EmojiPicker { get; }
+    public OpenAICompatibleApiClient EndpointClient { get; }
+    public IOpenAICompatibleCredentialStore EndpointCredentials { get; }
+    public TypingHistoryStore TypingHistory { get; }
+    public RequestLog RequestLog { get; } = new(System.IO.Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Cotabby", "request-log.json"));
 
     /// <summary>
-    /// Opt-in latency log behind the Performance pane. Path mirrors the other
-    /// user-visible files under %APPDATA%\Cotabby. Tracking stays off until the
-    /// user enables it in the pane (upstream's default).
+    /// The model download the first-run window started, while it runs. Like upstream's, it carries
+    /// on after the window closes, so the model list in Settings offers its pause and cancel. A
+    /// download started from the model list is published here too, so the first-run window follows it.
     /// </summary>
-    public PerformanceMetricsStore PerformanceMetrics { get; }
-    public SuggestionStatisticsStore Statistics { get; } = new();
-
-    /// <summary>Windows energy-saver reader behind the Low Power Mode pause gate.</summary>
-    public LowPowerModeMonitor PowerMonitor { get; private set; } = null!;
-
-    /// <summary>
-    /// Optional emoji picker controller — registered from <c>App.OnStartup</c>
-    /// after the popup window is realized. Kept on the host so the settings
-    /// UI can toggle <see cref="EmojiPickerController.Enabled"/>.
-    /// </summary>
-    public Cotabby.App.Emoji.EmojiPickerController? EmojiPicker { get; private set; }
-
-    public void RegisterEmojiPicker(Cotabby.App.Emoji.EmojiPickerController picker)
+    public SetupDownload? RunningSetupDownload
     {
-        EmojiPicker = picker;
+        get => _setupDownload;
+        set
+        {
+            _setupDownload = value;
+            SetupDownloadChanged?.Invoke();
+        }
     }
 
-    public AppHost(SynchronizationContext uiContext, GhostOverlayWindow overlay)
-    {
-        var sc = new ServiceCollection();
-        var settingsStore = new SettingsStore();
-        var startupSettings = settingsStore.Load();
-        Func<LogLevel> minimumLevel = () => SanitizingLoggerProvider.ParseVerbosity(startupSettings.LogVerbosity);
+    private SetupDownload? _setupDownload;
 
-        sc.AddLogging(b =>
+    /// <summary>
+    /// Raised on the UI thread when the first-run window's download starts or ends, so an open
+    /// Settings window offers its pause and cancel right away.
+    /// </summary>
+    public event Action? SetupDownloadChanged;
+
+    /// <summary>A shared model download. A reopened first-run window follows its <see cref="Progress"/> instead of starting another.</summary>
+    public sealed record SetupDownload(
+        string ModelId, CancellationTokenSource Cancellation, Task Completion, Progress<ModelDownloader.Progress> Progress);
+
+    /// <summary>Raised on the UI thread after settings were applied or a model was loaded, so open windows and the tray can refresh.</summary>
+    public event Action? SettingsApplied;
+
+    /// <summary>
+    /// Raised on the UI thread with a passing model status, such as loading after a switch back to
+    /// the local engine. Null returns to the normal status.
+    /// </summary>
+    public event Action<string?>? ModelStatusChanged;
+
+    /// <summary>The engine the last apply saw, so a change of engine can load or free the local model.</summary>
+    private EngineKind? _appliedEngine;
+
+    public AppHost(
+        SynchronizationContext ui, GhostOverlayWindow overlay, GhostOverlayWindow macroPreview,
+        EmojiPopupWindow emojiPopup)
+    {
+        _ui = ui;
+        _overlay = overlay;
+        _macroPreview = macroPreview;
+        _saveTimer = new Timer(_ => _ui.Post(_ => SavePending(), null));
+        _pauseEndTimer = new Timer(_ => _ui.Post(_ => ApplyFocusTracking(), null));
+
+        _fileLog = new FileLoggerProvider(LogPath);
+        _loggers = LoggerFactory.Create(b =>
         {
-            // Provider filters read the live setting; Microsoft filters must allow Debug through.
-            b.SetMinimumLevel(LogLevel.Debug);
-            b.AddProvider(new SanitizingLoggerProvider(Console.WriteLine, minimumLevel));
-            b.AddProvider(new SanitizingLoggerProvider(line => System.Diagnostics.Debug.WriteLine(line), minimumLevel));
-            b.AddProvider(new FileLoggerProvider(@"C:\tmp\cotabby-live.log", minimumLevel,
-                startupSettings.MaxLogBytes, startupSettings.MaxLogFiles));
+            b.SetMinimumLevel(DebugLogging ? LogLevel.Debug : LogLevel.Information);
+            b.AddDebug();
+            b.AddProvider(_fileLog);
         });
+        var loggers = _loggers;
+        // GGUF downloads are large, so the timeout is generous.
+        _http = new HttpClient { Timeout = TimeSpan.FromMinutes(30) };
+        _http.DefaultRequestHeaders.UserAgent.ParseAdd(
+            "Cotabby-Windows/0.2 (+https://github.com/Msde-7/cotabby-windows)");
 
-        sc.AddSingleton<HttpClient>(_ =>
+        SettingsStore = new SettingsStore();
+        Settings = SettingsStore.Load();
+        // The Run key is written only where it disagrees with the setting, so running another copy,
+        // such as a dev build, does not repoint Open at Login to it. Defaults that stand in for a
+        // file that could not be read are not the user's choice, so they leave the key alone. An
+        // entry whose program is gone, such as a cleaned build folder, is pointed at this copy.
+        _launchAtLoginApplied = SettingsStore.CouldNotRead ? Settings.LaunchAtLogin
+            : Settings.LaunchAtLogin ? LaunchAtLogin.IsRegisteredToExistingApp()
+            : LaunchAtLogin.IsRegistered();
+        Runtime = new LlamaRuntimeManager(loggers.CreateLogger<LlamaRuntimeManager>(), loggers);
+        Downloader = new ModelDownloader(_http, loggers.CreateLogger<ModelDownloader>());
+        EndpointClient = new OpenAICompatibleApiClient();
+        EndpointCredentials = new DpapiOpenAICompatibleCredentialStore();
+
+        _spelling = new SymSpellCorrector(logger: loggers.CreateLogger<SymSpellCorrector>());
+        _logger = loggers.CreateLogger("Cotabby.App");
+        if (SettingsStore.CouldNotRead)
         {
-            var h = new HttpClient
-            {
-                Timeout = TimeSpan.FromMinutes(30), // GGUF downloads are big
-            };
-            h.DefaultRequestHeaders.UserAgent.ParseAdd("Cotabby-Windows/0.1 (+https://github.com/Msde-7/cotabby-windows)");
-            return h;
-        });
+            _logger.LogWarning("{Path} could not be read. Running on the defaults without saving over it.", SettingsStore.Path);
+        }
+        _hook = new KeyboardHook(loggers.CreateLogger<KeyboardHook>());
+        var focus = _focus = new SwitchableFocusTracker(new UiaFocusTracker(loggers.CreateLogger<UiaFocusTracker>()));
+        var clipboard = new ClipboardTextReader();
+        var inserter = new SendInputTextInserter(loggers.CreateLogger<SendInputTextInserter>(), clipboard, focus);
 
-        sc.AddSingleton(settingsStore);
-        sc.AddSingleton(startupSettings);
-        sc.AddSingleton(_ => new PerformanceMetricsStore(PerformanceLogPath()));
-        sc.AddSingleton<LowPowerModeMonitor>();
-
-        sc.AddSingleton<IFocusTracker, UiaFocusTracker>();
-        sc.AddSingleton<IKeyboardHook, KeyboardHook>();
-        sc.AddSingleton<ITextInserter, SendInputTextInserter>();
-
-        sc.AddSingleton<LlamaRuntimeManager>();
-        sc.AddSingleton<ModelDownloader>();
-        sc.AddSingleton<ISuggestionEngine, LlamaSuggestionEngine>();
-
-        sc.AddSingleton<IOverlayPresenter>(_ => overlay);
-        sc.AddSingleton(uiContext);
-
-        sc.AddSingleton(provider =>
+        _endpoint = new OpenAICompatibleSuggestionEngine(
+            EndpointClient, EndpointCredentials, Settings.EndpointSettings,
+            loggers.CreateLogger<OpenAICompatibleSuggestionEngine>());
+        var llama = new LlamaSuggestionEngine(Runtime, loggers.CreateLogger<LlamaSuggestionEngine>());
+        _router = new SuggestionEngineRouter(llama, _endpoint)
         {
-            var settings = provider.GetRequiredService<AppSettings>();
-            return new SuggestionWorkController(TimeSpan.FromMilliseconds(settings.DebounceMs));
-        });
-        sc.AddSingleton<SuggestionCoordinator>();
+            Completed = RecordRequest,
+        };
+        // Typing history owns its own encrypted archive. Phrase shortcuts answer before the router
+        // runs, and the live engine is read per request so the endpoint never gets one.
+        TypingHistory = new TypingHistoryStore(
+            DpapiTypingHistoryKeyStore.StandardVault(), Settings.TypingHistoryPreferences,
+            logger: loggers.CreateLogger<TypingHistoryStore>());
+        var historyAwareEngine = new TypingHistoryPhraseEngine(
+            _router, TypingHistory, () => _router.UseEndpoint, () => Settings.TypingHistoryEnabled);
 
-        Services = sc.BuildServiceProvider();
-        Coordinator = Services.GetRequiredService<SuggestionCoordinator>();
-        Runtime = Services.GetRequiredService<LlamaRuntimeManager>();
-        Downloader = Services.GetRequiredService<ModelDownloader>();
-        SettingsStore = Services.GetRequiredService<SettingsStore>();
-        Settings = Services.GetRequiredService<AppSettings>();
-        Overlay = overlay;
+        IcuWordBreaker.Install();
 
-        PerformanceMetrics = Services.GetRequiredService<PerformanceMetricsStore>();
-        PerformanceMetrics.TrackingEnabled = Settings.EnablePerformanceTracking;
-        Coordinator.PerformanceMetrics = PerformanceMetrics;
-        Coordinator.Statistics = Statistics;
-        PowerMonitor = Services.GetRequiredService<LowPowerModeMonitor>();
+        // Inline features subscribe to the hook first so they see each key before the coordinator.
+        EmojiPicker = new EmojiPickerController(
+            _hook, focus, inserter, emojiPopup, overlay.Dispatcher,
+            loggers.CreateLogger<EmojiPickerController>());
+        _macros = new MacroController(_hook, focus, inserter, macroPreview, loggers.CreateLogger<MacroController>());
+        _hook.KeyEvent += OnGlobalToggleKey;
+        SystemEvents.PowerModeChanged += OnPowerModeChanged;
 
-        ApplyRuntimeSettings();
+        Coordinator = new SuggestionCoordinator(
+            _hook, focus, historyAwareEngine, overlay, inserter, new SuggestionWorkController(TimeSpan.Zero),
+            loggers.CreateLogger<SuggestionCoordinator>(), ui,
+            batterySaverOn: () => _batterySaver.IsOn,
+            typos: new TypoCorrectionAdvisor(
+                _spelling, new SpellingLanguageResolver(), new WindowsSpellChecker(_spelling)),
+            clipboard: clipboard);
+        _batterySaver.Changed += OnBatterySaverChanged;
+        Coordinator.InlineCaptureActive = () => EmojiPicker.IsCapturing || _macros.IsCapturing;
+        Coordinator.History = TypingHistory;
+        // The local model evaluates a newly focused field's prompt ahead of the first key.
+        Coordinator.Prewarm = (request, ct) => _router.UseEndpoint ? Task.CompletedTask : llama.PrewarmAsync(request, ct);
+        Coordinator.HistoryRecorder = TypingHistory;
+        var screenReader = new WindowsScreenTextReader(loggers.CreateLogger<WindowsScreenTextReader>());
+        ScreenContextAvailable = screenReader.IsAvailable;
+        if (screenReader.IsAvailable)
+        {
+            _screenContext = new ScreenContextSource(
+                screenReader, () => focus.Refresh(), loggers.CreateLogger<ScreenContextSource>());
+            Coordinator.ScreenContext = _screenContext;
+        }
+        EmojiPicker.CanCapture = _macros.CanCapture = Coordinator.IsAvailableIn;
+        EmojiPicker.CommitKeyFor = _macros.CommitKeyFor = Coordinator.AcceptWordKeyFor;
+        Coordinator.Metrics.Restore(Settings.WordsAccepted);
+
+        ApplySettings();
     }
 
-    private static string PerformanceLogPath() =>
-        Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "Cotabby",
-            "performance.json");
-
-    /// <summary>
-    /// Push the user-visible settings into the long-lived runtime (coordinator,
-    /// launch-at-login). Idempotent — call after editing <see cref="Settings"/>
-    /// (and before <see cref="PersistSettings"/>) to make the change take effect
-    /// without restarting the app.
-    /// </summary>
-    public void ApplyRuntimeSettings()
-    {
-        Coordinator.Enabled = Settings.Enabled;
-        Statistics.Enabled = Settings.EnableSuggestionStatistics;
-        if (Services.GetRequiredService<IFocusTracker>() is UiaFocusTracker uiaTracker)
-            uiaTracker.SmarterFieldSuppression = Settings.SmarterFieldSuppression;
-        Coordinator.RuntimeModelId = Runtime.ActiveModel?.DisplayName ?? "unknown";
-        Coordinator.LowPowerModePause = Settings.PauseInLowPowerMode ? PowerMonitor : null;
-        Coordinator.PowerProvider = PowerMonitor;
-        Coordinator.BatteryAwareInference = Settings.BatteryAwareInference;
-        Coordinator.BatteryThresholdPercent = Settings.BatteryThresholdPercent;
-        Coordinator.RequestDebounce = TimeSpan.FromMilliseconds(Math.Clamp(Settings.DebounceMs, 20, 300));
-
-        var (single, multi) = CompletionLengthPreset.Tokens(Settings.CompletionLengthPreset);
-        Coordinator.MaxTokensSingleLine = single;
-        Coordinator.MaxTokensMultiLine = multi;
-        Coordinator.AllowMultiLineSuggestions = Settings.AllowMultiLine;
-        Coordinator.AlternateAcceptKey = ParseAlternateAcceptKey(Settings.AcceptSuggestionKey);
-        Coordinator.DoubleTapFullAcceptanceEnabled = string.Equals(
-            Settings.AcceptSuggestionKey, "DoubleTap", StringComparison.OrdinalIgnoreCase);
-        Coordinator.AcceptanceGranularity = Settings.AcceptanceMode == "phrase" ? "phrase" : "word";
-        Coordinator.AcceptPunctuationWithWord = Settings.AcceptPunctuationWithWord;
-        Coordinator.UserName = Settings.UserName;
-        Coordinator.LanguageInstruction =
-            Cotabby.Core.Support.BaseCompletionPromptRenderer.LanguageInstruction(Settings.Languages) ?? "";
-
-        if (EmojiPicker is not null)
-        {
-            EmojiPicker.Enabled = Settings.EmojiPickerEnabled;
-        }
-
-        if (Settings.BlockedApps is { Count: > 0 } list)
-        {
-            Coordinator.BlockedApps = new HashSet<string>(list, StringComparer.OrdinalIgnoreCase);
-        }
-        else
-        {
-            Coordinator.BlockedApps = null;
-        }
-
-        // Best-effort. The registry write fails silently in restricted
-        // environments — settings UI shows the actual queried state on next
-        // open so we don't mislead the user.
-        LaunchAtLogin.Set(Settings.LaunchAtLogin);
-    }
-
-    /// <summary>
-    /// Try to load the resident model if already cached, but never auto-download.
-    /// The user explicitly triggers a download through the settings window so we
-    /// don't burn ~400MB of their bandwidth on first launch. If the configured
-    /// model isn't cached we leave the runtime cold and return false.
-    /// </summary>
-    public async Task<bool> TryLoadCachedAsync(CancellationToken ct)
-    {
-        var model = ResolveActiveModel();
-        if (!ModelDownloader.IsCached(model)) return false;
-        var path = ModelDownloader.LocalPath(model);
-        await Runtime.LoadAsync(model, path, ct).ConfigureAwait(false);
-        Coordinator.RuntimeModelId = model.DisplayName;
-        return Runtime.IsReady;
-    }
-
-    /// <summary>
-    /// Download (if needed) and load the configured model. Driven from the
-    /// settings window where the user is paying attention to the progress bar.
-    /// </summary>
-    public async Task<bool> EnsureModelReadyAsync(IProgress<ModelDownloader.Progress>? progress, CancellationToken ct)
-    {
-        var model = ResolveActiveModel();
-        if (!ModelDownloader.IsCached(model))
-        {
-            await Downloader.DownloadAsync(model, progress, ct).ConfigureAwait(false);
-        }
-        var path = ModelDownloader.LocalPath(model);
-        await Runtime.LoadAsync(model, path, ct).ConfigureAwait(false);
-        Coordinator.RuntimeModelId = model.DisplayName;
-        return Runtime.IsReady;
-    }
-
-    private CotabbyModel ResolveActiveModel()
-    {
-        var settings = Settings;
-        var model = (settings.ActiveModelId is { } id ? ModelCatalog.FindById(id) : null)
-                    ?? ModelCatalog.All[0];
-        if (settings.ActiveModelId != model.Id)
-        {
-            settings.ActiveModelId = model.Id;
-            SettingsStore.Save(settings);
-        }
-        return model;
-    }
-
+    /// <summary>Pushes <see cref="Settings"/> into the running app and saves them.</summary>
     public void PersistSettings()
     {
-        ApplyRuntimeSettings();
+        ApplySettings();
+        ScheduleSave();
+    }
+
+    /// <summary>
+    /// A slider sends a change for every step, so the file is written once the changes have
+    /// stopped for a moment, and at exit, instead of on every step.
+    /// </summary>
+    private void ScheduleSave()
+    {
+        _savePending = true;
+        lock (_timerGate)
+        {
+            if (!_disposed) _saveTimer.Change(SaveDelay, Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    private void SavePending()
+    {
+        if (!_savePending) return;
+        _savePending = false;
+        try
+        {
+            SaveSettings();
+        }
+        catch (Exception ex)
+        {
+            LogError(ex, "Saving the settings failed.");
+        }
+    }
+
+    /// <summary>Changes the settings, then applies and saves them.</summary>
+    public void Update(Action<AppSettings> change)
+    {
+        change(Settings);
+        PersistSettings();
+    }
+
+    /// <summary>Whether suggestions can appear right now, and why not when they cannot.</summary>
+    public (bool Ready, string Text) Status()
+    {
+        if (!Settings.Enabled) return (false, "Cotabby is off");
+        if (Settings.Pause?.StatusText(DateTimeOffset.Now) is { } paused) return (false, paused);
+        if (Settings.Engine == EngineKind.Endpoint)
+        {
+            return Settings.EndpointModel.Length > 0
+                ? (true, $"Ready · {Settings.EndpointModel}")
+                : (false, "No endpoint model selected");
+        }
+        return Runtime is { IsReady: true, ActiveModel: { } model }
+            ? (true, $"Ready · {model.DisplayName}")
+            : (false, "No model loaded");
+    }
+
+    private void RecordRequest(int latencyMs)
+    {
+        if (!Settings.PerformanceTracking) return;
+        string model = _router.UseEndpoint ? Settings.EndpointModel : Runtime.ActiveModel?.DisplayName ?? "Local model";
+        RequestLog.Record(model, latencyMs);
+    }
+
+    private void SaveSettings()
+    {
+        Settings.WordsAccepted = Coordinator.Metrics.WordsAccepted;
         SettingsStore.Save(Settings);
     }
 
     /// <summary>
-    /// Parse the user's "accept whole suggestion" preference into a single
-    /// character the coordinator can compare against keyboard events. Accepts
-    /// either a one-character string ("`") or a friendly name ("Backtick").
-    /// Anything else means "unbound".
+    /// Restores every preference to its default. Like upstream, app state that is not a preference
+    /// stays: the chosen model, onboarding, the accepted-word count, Open at Login and the typing
+    /// history switches with their excluded apps. Emoji and typing history live in their own files.
     /// </summary>
-    private static char? ParseAlternateAcceptKey(string? raw)
+    public void ResetSettings()
     {
-        if (string.IsNullOrWhiteSpace(raw)) return null;
-        var s = raw.Trim();
-        if (s.Length == 1 && !char.IsControl(s[0])) return s[0];
-        return s.ToLowerInvariant() switch
+        var kept = Settings;
+        Settings = new AppSettings
         {
-            "backtick" or "grave" or "graveaccent" or "tick" => '`',
-            "tilde" => '~',
-            "backslash" => '\\',
-            _ => null,
+            ActiveModelId = kept.ActiveModelId,
+            ShowFirstRunWelcome = kept.ShowFirstRunWelcome,
+            WordsAccepted = Coordinator.Metrics.WordsAccepted,
+            LaunchAtLogin = kept.LaunchAtLogin,
+            TypingHistoryEnabled = kept.TypingHistoryEnabled,
+            TypingHistoryRecording = kept.TypingHistoryRecording,
+            TypingHistoryExcludedApps = [.. kept.TypingHistoryExcludedApps],
         };
+        PersistSettings();
     }
 
+    private void ApplySettings()
+    {
+        // An expired pause is dropped so the tray stops showing it.
+        if (Settings.Pause?.IsActive(DateTimeOffset.Now) == false) Settings.Pause = null;
+
+        Coordinator.Settings = Settings.ToSuggestionSettings();
+        ApplyFocusTracking();
+        _router.UseEndpoint = Settings.Engine == EngineKind.Endpoint;
+        _endpoint.UpdateSettings(Settings.EndpointSettings);
+        TypingHistory.ApplyPreferences(Settings.TypingHistoryPreferences);
+        // A cold local server would make the first suggestion wait for the model to load.
+        if (Settings.Engine == EngineKind.Endpoint) _ = _endpoint.PrewarmAsync();
+        EmojiPicker.Enabled = Settings.EmojiPickerEnabled;
+        EmojiPicker.PreferredSkinTone = Settings.EmojiSkinTone;
+        EmojiPicker.PreferredGender = Settings.EmojiGender;
+        _macros.Enabled = Settings.MacrosEnabled;
+        _overlay.ApplyAppearance(Settings);
+        _macroPreview.ApplyAppearance(Settings);
+        // The Run key is written when the switch changes, or at startup when it disagrees with the
+        // switch, not on every settings change.
+        if (_launchAtLoginApplied != Settings.LaunchAtLogin)
+        {
+            LaunchAtLogin.Set(Settings.LaunchAtLogin);
+            _launchAtLoginApplied = Settings.LaunchAtLogin;
+        }
+        ApplyEngineResidency();
+        SettingsApplied?.Invoke();
+    }
+
+    /// <summary>
+    /// Stops watching focus while Cotabby is off or paused, when suggestions, emoji and macros are
+    /// all off, and starts again when it is turned back on or a timed pause ends. The hook keeps
+    /// running, so the global toggle still works.
+    /// </summary>
+    private void ApplyFocusTracking()
+    {
+        var now = DateTimeOffset.Now;
+        var pause = Settings.Pause is { } p && p.IsActive(now) ? p : null;
+        bool track = Settings.Enabled && pause is null;
+        // Checked again at least hourly, which also covers a clock change during the pause.
+        var pauseEnds = Settings.Enabled && pause?.Until is { } until
+            ? TimeSpan.FromTicks(Math.Min((until - now).Ticks, TimeSpan.FromHours(1).Ticks)) + TimeSpan.FromMilliseconds(100)
+            : Timeout.InfiniteTimeSpan;
+        lock (_timerGate)
+        {
+            if (!_disposed) _pauseEndTimer.Change(pauseEnds, Timeout.InfiniteTimeSpan);
+        }
+
+        if (track == _focusTracked) return;
+        _focusTracked = track;
+        _logger.LogInformation(track ? "Focus tracking resumed." : "Focus tracking stopped while Cotabby is off.");
+        // Off the UI thread, because starting reads the focused field through UI Automation. Each
+        // switch applies the latest wish, so switches that finish out of order still end right.
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                _focus.SetEnabled(_focusTracked);
+            }
+            catch (Exception ex)
+            {
+                LogError(ex, "Switching focus tracking failed.");
+            }
+        });
+    }
+
+    /// <summary>
+    /// Keeps the local model in memory only while the local engine is selected, as upstream does.
+    /// Switching to the endpoint frees it, and switching back loads the selected model when it is
+    /// on disk. The first apply leaves the startup load to the app.
+    /// </summary>
+    private void ApplyEngineResidency()
+    {
+        var previous = _appliedEngine;
+        _appliedEngine = Settings.Engine;
+        if (Settings.Engine == EngineKind.Endpoint)
+        {
+            if (previous == EngineKind.Local) FreeLocalModel();
+        }
+        else if (previous == EngineKind.Endpoint)
+        {
+            _ = LoadCachedModelAsync();
+        }
+        else
+        {
+            LoadSelectedModelIfChanged();
+        }
+    }
+
+    private async void FreeLocalModel()
+    {
+        // A status such as "No model yet" is about the local engine, so it goes with it.
+        ModelStatusChanged?.Invoke(null);
+        try
+        {
+            await UnloadModelAsync();
+        }
+        catch (Exception ex)
+        {
+            LogError(ex, "Freeing the local model failed.");
+        }
+    }
+
+    /// <summary>
+    /// Loads the selected model if it is already on disk, at startup or after a switch back to the
+    /// local engine. Never downloads. The tray shows the load and how it ended. Called on the UI thread.
+    /// </summary>
+    public Task LoadCachedModelAsync() => LoadShowingStatusAsync(TryLoadCachedAsync);
+
+    /// <summary>
+    /// Loads the model picked by hand, which is on disk, as the tray's model menu does. The tray
+    /// shows the load and how it ended. Called on the UI thread.
+    /// </summary>
+    public Task LoadSelectedModelAsync() =>
+        LoadShowingStatusAsync(() => EnsureModelReadyAsync(null, CancellationToken.None));
+
+    /// <summary>Runs a model load with its passing status, and logs a failure. Never throws.</summary>
+    private async Task LoadShowingStatusAsync(Func<Task<bool>> load)
+    {
+        ModelStatusChanged?.Invoke("Loading model…");
+        string? status;
+        try
+        {
+            bool loaded = await load();
+            status = loaded ? null : "No model yet. Open Settings to download one.";
+        }
+        catch (Exception ex)
+        {
+            LogError(ex, "Loading the model failed.");
+            status = "Model load failed: " + ex.Message;
+        }
+        // The endpoint may have been picked again while the model loaded. That switch frees it.
+        ModelStatusChanged?.Invoke(Settings.Engine == EngineKind.Local ? status : null);
+    }
+
+    /// <summary>Frees the local model. The local engine suggests nothing until a model is loaded again.</summary>
+    public async Task UnloadModelAsync()
+    {
+        await Runtime.UnloadAsync().ConfigureAwait(false);
+        _ui.Post(_ => SettingsApplied?.Invoke(), null);
+    }
+
+    private void OnGlobalToggleKey(object? sender, KeyEventArgs args)
+    {
+        if (!args.Event.IsKeyDown || args.Event.IsRepeat || !Settings.GlobalToggle.Matches(args.Event)) return;
+        // A shortcut recorder in Cotabby's own window must see the key, so it can be bound again.
+        if (KeyRecorder.IsAnyRecording) return;
+        args.Suppress = true;
+        // Windows never sees the swallowed key, so the Alt or Win release that follows looks like
+        // a lone tap and opens the menu bar or the Start menu. A key that does nothing, pressed
+        // while the modifier is still down, breaks that up. It is sent from the hook callback so
+        // it lands before the user can let go.
+        if ((args.Event.Modifiers & (KeyModifiers.Alt | KeyModifiers.Win)) != 0) KeySender.SendMenuMask();
+        _ui.Post(_ => Update(s =>
+        {
+            s.Enabled = !s.Enabled;
+            s.Pause = null;
+        }), null);
+    }
+
+    public void LogError(Exception ex, string message) => _logger.LogError(ex, "{Message}", message);
+
+    /// <summary>
+    /// Loads the selected model if it is already on disk. Never downloads. With the endpoint engine
+    /// selected the local model is not needed, so nothing loads and the result is true.
+    /// </summary>
+    public async Task<bool> TryLoadCachedAsync()
+    {
+        if (Settings.Engine == EngineKind.Endpoint) return true;
+        var model = ResolveActiveModel();
+        if (!ModelDownloader.IsCached(model)) return false;
+        return await LoadAsync(model).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Downloads the selected model if needed, then loads it. Only the download can be cancelled.
+    /// A cancelled load would leave no model in memory, because the old one is released first.
+    /// Called on the UI thread.
+    /// </summary>
+    public async Task<bool> EnsureModelReadyAsync(IProgress<ModelDownloader.Progress>? progress, CancellationToken ct)
+    {
+        // The pick downloads even while power switching falls back to another model in the meantime.
+        var selected = ModelCatalog.FindById(SelectedModelId) ?? ResolveActiveModel();
+        if (!ModelDownloader.IsCached(selected))
+        {
+            // Back on the caller's UI thread, because resolving the model below may write the settings.
+            await Downloader.DownloadAsync(selected, progress, ct);
+        }
+        // The selection may have changed during a long download.
+        var model = ResolveActiveModel();
+        if (!ModelDownloader.IsCached(model)) return Runtime.IsReady;
+        return await LoadAsync(model).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc cref="ModelSelection.SelectedModelId"/>
+    public string SelectedModelId => ModelSelection.Current(Settings).SelectedModelId;
+
+    /// <summary>The model that runs: the loaded one, or the one the next load picks.</summary>
+    public string EffectiveModelId => Runtime.ActiveModel?.Id ?? ModelSelection.Current(Settings).ModelToLoad.Id;
+
+    /// <summary>
+    /// Records a model picked by hand. While power switching is on the pick goes into the current
+    /// power source's slot, as upstream, because the switcher would otherwise put the old one back.
+    /// </summary>
+    public void SelectModel(string id) => Update(s => PickModel(s, id));
+
+    /// <summary>Writes a model picked by hand into <paramref name="settings"/>, as <see cref="SelectModel"/> does.</summary>
+    public static void PickModel(AppSettings settings, string id) =>
+        ModelSelection.Pick(settings, id, PowerStatus.IsOnBattery);
+
+    private async Task<bool> LoadAsync(CotabbyModel model)
+    {
+        await Runtime.LoadAsync(model, ModelDownloader.LocalPath(model), CancellationToken.None).ConfigureAwait(false);
+        // The tray and any open window show which model is loaded. A status such as "No model yet",
+        // set before a download from Settings or the first-run window, is stale once one is.
+        _ui.Post(_ =>
+        {
+            if (Runtime.IsReady) ModelStatusChanged?.Invoke(null);
+            SettingsApplied?.Invoke();
+        }, null);
+        return Runtime.IsReady;
+    }
+
+    /// <summary>The model to load. A missing or unknown active model id is replaced and saved. Runs on the UI thread.</summary>
+    private CotabbyModel ResolveActiveModel()
+    {
+        var selection = ModelSelection.Current(Settings);
+        var active = selection.ActiveModel;
+        if (Settings.ActiveModelId != active.Id)
+        {
+            Settings.ActiveModelId = active.Id;
+            ScheduleSave();
+        }
+        return selection.ModelToLoad;
+    }
+
+    private void OnBatterySaverChanged(bool on)
+    {
+        _logger.LogInformation("Battery saver turned {State}.", on ? "on" : "off");
+        Coordinator.BatterySaverChanged();
+    }
+
+    private void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
+    {
+        if (e.Mode != PowerModes.StatusChange) return;
+        _ui.Post(_ => LoadSelectedModelIfChanged(), null);
+    }
+
+    /// <summary>
+    /// Loads the model the settings and the power source now call for, when one is already
+    /// loaded and it is a different one. A first load is left to the caller that shows progress.
+    /// </summary>
+    private async void LoadSelectedModelIfChanged()
+    {
+        try
+        {
+            if (Settings.Engine != EngineKind.Local || !Runtime.IsReady) return;
+            var wanted = ResolveActiveModel();
+            if (wanted.Id == Runtime.ActiveModel?.Id || !ModelDownloader.IsCached(wanted)) return;
+            await LoadAsync(wanted);
+        }
+        catch (Exception ex)
+        {
+            LogError(ex, "Switching models failed.");
+        }
+    }
+
+    /// <summary>
+    /// Shuts everything down. Each step runs on its own, so one failure, such as a settings file
+    /// another process holds, never skips the steps after it. Steps that wait on in-flight work
+    /// are bounded, so typing history is always written.
+    /// </summary>
     public async ValueTask DisposeAsync()
     {
-        EmojiPicker?.Dispose();
-        await Coordinator.DisposeAsync().ConfigureAwait(false);
-        await Runtime.DisposeAsync().ConfigureAwait(false);
+        var stepTimeout = TimeSpan.FromSeconds(2);
+
+        Step("save settings", () =>
+        {
+            lock (_timerGate)
+            {
+                _disposed = true;
+                _saveTimer.Dispose();
+                _pauseEndTimer.Dispose();
+            }
+            SaveSettings();
+        });
+        Step("unsubscribe", () =>
+        {
+            _hook.KeyEvent -= OnGlobalToggleKey;
+            SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+            _batterySaver.Changed -= OnBatterySaverChanged;
+        });
+        Step("battery saver monitor", _batterySaver.Dispose);
+        Step("emoji picker", EmojiPicker.Dispose);
+        Step("macros", _macros.Dispose);
+        Step("spelling", _spelling.Dispose);
+        await StepAsync("coordinator", () => Coordinator.DisposeAsync().AsTask()).ConfigureAwait(false);
+        Step("screen context", () => _screenContext?.Dispose());
+        // Write the field being typed in now. The debounced background save may not have run yet.
+        Step("typing history", TypingHistory.Flush);
+        Step("request log", RequestLog.Dispose);
+        await StepAsync("model runtime", () => Runtime.DisposeAsync().AsTask()).ConfigureAwait(false);
+        Step("endpoint client", EndpointClient.Dispose);
+        Step("keyboard hook", _hook.Dispose);
+        Step("focus tracker", _focus.Dispose);
+        Step("http client", _http.Dispose);
+        // Last, because it closes the log.
+        Step("logging", () =>
+        {
+            _loggers.Dispose();
+            _fileLog.Dispose();
+        });
+
+        void Step(string name, Action step)
+        {
+            try
+            {
+                step();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Shutdown step failed: {Step}.", name);
+            }
+        }
+
+        async Task StepAsync(string name, Func<Task> step)
+        {
+            try
+            {
+                await step().WaitAsync(stepTimeout).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Shutdown step failed: {Step}.", name);
+            }
+        }
     }
 }

@@ -1,35 +1,38 @@
 namespace Cotabby.Core.Suggestions;
 
 /// <summary>
-/// Owns the debounce timer and cancellation token for in-flight generation
-/// work. The coordinator submits a new request via <see cref="Submit"/>; if a
-/// previous request is still running it is cancelled first.
+/// Owns the debounce timer and the cancellation token for generation work. Submitting a new
+/// request cancels the one before it.
 /// </summary>
-/// <remarks>
-/// Mirrors the macOS port's <c>SuggestionWorkController</c>. Kept in Core
-/// because the logic is platform-agnostic — only the wall-clock source matters,
-/// and that's injected for testability.
-/// </remarks>
 public sealed class SuggestionWorkController : IAsyncDisposable
 {
-    private readonly TimeSpan _debounce;
     private readonly object _gate = new();
 
     private CancellationTokenSource? _inFlight;
     private Task? _pendingTask;
     private bool _disposed;
 
-    public SuggestionWorkController(TimeSpan debounce)
+    public SuggestionWorkController(TimeSpan debounce) => Debounce = debounce;
+
+    /// <summary>True when no work is waiting out the debounce or running.</summary>
+    public bool IsIdle
     {
-        _debounce = debounce;
+        get
+        {
+            lock (_gate) return _inFlight is null;
+        }
     }
 
+    /// <summary>Quiet time after the last submit before work starts.</summary>
+    public TimeSpan Debounce { get; set; }
+
     /// <summary>
-    /// Schedule <paramref name="work"/> to run after the debounce window.
-    /// Cancels any previously scheduled work. The returned task completes when
-    /// the work either finishes, is cancelled, or throws.
+    /// Schedules <paramref name="work"/> to run after the debounce window and cancels the work
+    /// scheduled before it. The returned task completes when the work finishes, is cancelled
+    /// or throws.
     /// </summary>
-    public Task Submit(Func<CancellationToken, Task> work, CancellationToken external = default, TimeSpan? debounce = null)
+    /// <param name="delay">Overrides <see cref="Debounce"/> for this submit, for work that waits on its own.</param>
+    public Task Submit(Func<CancellationToken, Task> work, TimeSpan? delay = null)
     {
         if (_disposed) return Task.CompletedTask;
 
@@ -38,25 +41,25 @@ public sealed class SuggestionWorkController : IAsyncDisposable
         lock (_gate)
         {
             prior = _inFlight;
-            cts = external == default
-                ? new CancellationTokenSource()
-                : CancellationTokenSource.CreateLinkedTokenSource(external);
+            cts = new CancellationTokenSource();
             _inFlight = cts;
         }
 
-        prior?.Cancel();
-        prior?.Dispose();
+        Cancel(prior);
 
-        var task = RunAsync(work, cts, debounce ?? _debounce);
+        // The work always starts on the thread pool. With no debounce it would otherwise run on
+        // the caller, which is the UI thread.
+        var wait = delay ?? Debounce;
+        var task = Task.Run(() => RunAsync(work, wait, cts));
         lock (_gate) { _pendingTask = task; }
         return task;
     }
 
-    private async Task RunAsync(Func<CancellationToken, Task> work, CancellationTokenSource cts, TimeSpan debounce)
+    private async Task RunAsync(Func<CancellationToken, Task> work, TimeSpan delay, CancellationTokenSource cts)
     {
         try
         {
-            await Task.Delay(debounce, cts.Token).ConfigureAwait(false);
+            if (delay > TimeSpan.Zero) await Task.Delay(delay, cts.Token).ConfigureAwait(false);
             await work(cts.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) { /* expected */ }
@@ -82,8 +85,19 @@ public sealed class SuggestionWorkController : IAsyncDisposable
             prior = _inFlight;
             _inFlight = null;
         }
-        prior?.Cancel();
-        prior?.Dispose();
+        Cancel(prior);
+    }
+
+    /// <summary>The work disposes its own source when it ends, so a late cancel may find it gone.</summary>
+    private static void Cancel(CancellationTokenSource? source)
+    {
+        try
+        {
+            source?.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
     }
 
     public async ValueTask DisposeAsync()

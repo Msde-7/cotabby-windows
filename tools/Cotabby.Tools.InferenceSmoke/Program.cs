@@ -1,4 +1,3 @@
-using System.Net.Http;
 using Cotabby.Core.Focus;
 using Cotabby.Core.Models;
 using Cotabby.Core.Suggestions;
@@ -19,7 +18,7 @@ using var loggerFactory = LoggerFactory.Create(b =>
 using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(60) };
 http.DefaultRequestHeaders.UserAgent.ParseAdd("Cotabby-Smoke/0.1");
 
-var model = ModelCatalog.All[0]; // 0.5B
+var model = ModelCatalog.All[0];
 var path = ModelDownloader.LocalPath(model);
 Console.WriteLine($"Model:  {model.DisplayName}");
 Console.WriteLine($"Path:   {path}");
@@ -54,7 +53,6 @@ var engine = new LlamaSuggestionEngine(runtime, loggerFactory.CreateLogger<Llama
 var fixedText = args.Length > 0 ? args[0] : "def fibonacci(n):\n    if n < 2:\n        return n\n    return ";
 var fakeField = new FocusedField
 {
-    ElementHandle = new object(),
     ProcessId = 0,
     ProcessName = "smoketest",
     Text = fixedText,
@@ -63,32 +61,18 @@ var fakeField = new FocusedField
     FieldRect = ScreenRect.Empty,
     IsSingleLine = false,
     IsSecure = false,
-    IsCredentialField = false,
 };
-var request = SuggestionRequestFactory.Build(fakeField, "smoke");
+var request = SuggestionRequestFactory.Build(
+    fakeField, "smoke", SuggestionSettings.Default with { AllowMultiLine = true });
 
 Console.WriteLine();
 Console.WriteLine("Prompt prefix (tail):");
 Console.WriteLine($"  {request.Prefix.Replace("\n", "\\n")}");
 Console.WriteLine();
-Console.WriteLine("Streamed completion:");
-Console.Write("  ");
-
+Console.WriteLine("Completion:");
 var sw = System.Diagnostics.Stopwatch.StartNew();
-var chunks = 0;
-var chars = 0;
-await foreach (var chunk in engine.GenerateAsync(request, CancellationToken.None))
-{
-    if (chunk.IsFinal) break;
-    Console.Write(chunk.Text);
-    chunks++;
-    chars += chunk.Text.Length;
-}
+string completion = await engine.GenerateAsync(request, CancellationToken.None);
 sw.Stop();
+Console.WriteLine($"  {completion}");
 Console.WriteLine();
-Console.WriteLine();
-Console.WriteLine($"Chunks: {chunks}, chars: {chars}, elapsed: {sw.ElapsedMilliseconds} ms");
-if (sw.ElapsedMilliseconds > 0)
-{
-    Console.WriteLine($"Throughput: {chars * 1000.0 / sw.ElapsedMilliseconds:N1} chars/sec");
-}
+Console.WriteLine($"Chars: {completion.Length}, elapsed: {sw.ElapsedMilliseconds} ms");

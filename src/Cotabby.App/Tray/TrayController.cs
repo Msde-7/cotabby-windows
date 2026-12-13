@@ -1,319 +1,207 @@
 using System.Drawing;
-using System.Drawing.Drawing2D;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Media.Imaging;
 using Cotabby.App.Hosting;
 using Cotabby.App.Settings;
 using Cotabby.App.UI;
-using Cotabby.Core.Focus;
+using Cotabby.App.UI.Controls;
+using Cotabby.App.UI.Settings.Panes;
 using Cotabby.Core.Models;
 using Cotabby.Core.Suggestions;
+using Cotabby.Inference;
 using H.NotifyIcon;
 
 namespace Cotabby.App.Tray;
 
 /// <summary>
-/// Owns the system tray icon and its context menu. Mirrors the macOS port's
-/// menu-bar controller. Knows how to: toggle the enabled state, surface the
-/// resident model and let the user switch, show download progress as a
-/// transient menu item, and quit the app.
+/// Owns the system tray icon and its menu. The menu mirrors upstream's menu bar panel: status,
+/// pause, the context switches, engine, model and length, then links out.
 /// </summary>
 public sealed class TrayController : IDisposable
 {
+    private const string CustomLengthTag = "custom";
+
     private readonly AppHost _host;
     private readonly TaskbarIcon _tray;
-    private readonly MenuItem _enabledItem;
-    private readonly MenuItem _modelMenu;
-    private readonly MenuItem _statusItem;
-    private readonly MenuItem _lengthMenu;
+    private readonly MenuItem _statusItem = new() { IsEnabled = false };
+    private readonly MenuItem _wordCountItem = new() { IsEnabled = false };
+    private readonly MenuItem _enabledItem = new() { Header = "Enabled", IsCheckable = true };
+    private readonly MenuItem _pauseMenu = new() { Header = "Pause" };
+    private readonly MenuItem _resumeItem = new() { Header = "Resume" };
+    private readonly MenuItem _clipboardItem = new() { Header = "Include Clipboard Context", IsCheckable = true };
+    private readonly MenuItem _screenItem = new() { Header = "Use Screen Context", IsCheckable = true };
+    private readonly MenuItem _engineMenu = new() { Header = "Engine" };
+    private readonly MenuItem _modelMenu = new() { Header = "Model" };
+    private readonly MenuItem _lengthMenu = new() { Header = "Completion length" };
+    private readonly MenuItem _customLengthItem = new() { Tag = CustomLengthTag };
+    private string? _statusOverride;
 
     public TrayController(AppHost host)
     {
         _host = host;
-        _tray = new TaskbarIcon
+        _tray = new TaskbarIcon { ToolTipText = "Cotabby" };
+        using (var icon = Application.GetResourceStream(new Uri("pack://application:,,,/Assets/Cotabby.ico"))!.Stream)
         {
-            ToolTipText = "Cotabby — local AI autocomplete",
-        };
-        TrySetIcon(_tray);
-        // ForceCreate registers the icon with the shell. Without it, H.NotifyIcon
-        // waits until the FrameworkElement is added to a visual tree, which never
-        // happens for a tray-only app — so the icon never appears in the tray.
+            _tray.Icon = new Icon(icon);
+        }
+        // A tray-only app never joins a visual tree, so the icon has to be created explicitly.
         _tray.ForceCreate();
 
-        _enabledItem = new MenuItem
+        _enabledItem.Click += (_, _) => host.Update(s => s.Enabled = _enabledItem.IsChecked);
+        _resumeItem.Click += (_, _) => host.Update(s => s.Pause = null);
+        foreach (var duration in Enum.GetValues<PauseDuration>())
         {
-            Header = "Enabled",
-            IsCheckable = true,
-            IsChecked = host.Settings.Enabled,
-        };
-        _enabledItem.Click += OnToggleEnabled;
-
-        _modelMenu = new MenuItem { Header = "Model" };
-        foreach (var model in ModelCatalog.All)
-        {
-            var item = new MenuItem
-            {
-                Header = model.DisplayName,
-                ToolTip = model.Subtitle,
-                IsCheckable = true,
-                IsChecked = model.Id == host.Settings.ActiveModelId,
-                Tag = model.Id,
-            };
-            item.Click += (_, _) => _ = SwitchModelAsync(model.Id);
-            _modelMenu.Items.Add(item);
+            var item = new MenuItem { Header = PauseState.MenuLabel(duration) };
+            item.Click += (_, _) => host.Update(s => s.Pause = PauseState.For(duration, DateTimeOffset.Now));
+            _pauseMenu.Items.Add(item);
         }
 
-        _statusItem = new MenuItem { Header = "Loading model…", IsEnabled = false };
-
-        // Completion-length submenu — mirrors the macOS "completion length"
-        // quick-pick in the menu bar. Lets the user widen/shrink the budget
-        // without opening the full Settings window.
-        var lengthMenu = new MenuItem { Header = "Completion length" };
-        foreach (var (id, label) in CompletionLengthPreset.All)
+        _clipboardItem.Click += (_, _) => host.Update(s => s.ClipboardContext = _clipboardItem.IsChecked);
+        _screenItem.Click += (_, _) => host.Update(s => s.ScreenContext = _screenItem.IsChecked);
+        if (!host.ScreenContextAvailable)
         {
-            var item = new MenuItem
-            {
-                Header = label,
-                IsCheckable = true,
-                IsChecked = id == host.Settings.CompletionLengthPreset,
-                Tag = id,
-            };
-            item.Click += (_, _) => SetLengthPreset(id);
-            lengthMenu.Items.Add(item);
+            _screenItem.IsEnabled = false;
+            _screenItem.Header = "Use Screen Context (unavailable)";
+            _screenItem.ToolTip = "Windows has no text recognition language installed for your languages.";
+            ToolTipService.SetShowOnDisabled(_screenItem, true);
         }
-        _lengthMenu = lengthMenu;
 
-        var openSettingsItem = new MenuItem { Header = "Settings…" };
-        openSettingsItem.Click += (_, _) => SettingsWindow.ShowOrFocus(host);
+        foreach (var (engine, label) in new[] { (EngineKind.Local, "Local Model"), (EngineKind.Endpoint, "OpenAI-Compatible Endpoint") })
+        {
+            var item = new MenuItem { Header = label, Tag = engine.ToString() };
+            item.Click += (_, _) => host.Update(s => s.Engine = engine);
+            _engineMenu.Items.Add(item);
+        }
 
+        foreach (var preset in WordCountPreset.All)
+        {
+            var item = new MenuItem { Header = preset.Label, Tag = preset.Id };
+            item.Click += (_, _) => host.Update(s =>
+            {
+                s.CompletionLengthPreset = preset.Id;
+                s.UseCustomWordRange = false;
+            });
+            _lengthMenu.Items.Add(item);
+        }
+        // The custom bounds are edited in Settings. Picking this only switches back to them.
+        _customLengthItem.Click += (_, _) => host.Update(s => s.UseCustomWordRange = true);
+        _lengthMenu.Items.Add(_customLengthItem);
+
+        var settingsItem = new MenuItem { Header = "Settings…" };
+        settingsItem.Click += (_, _) => SettingsWindow.ShowOrFocus(host);
         var welcomeItem = new MenuItem { Header = "Run welcome again…" };
         welcomeItem.Click += (_, _) => WelcomeWindow.ShowFor(host);
-
-        // Diagnostic submenu — used to isolate which subsystem is broken when
-        // the live typing flow fails to surface a suggestion. Each item
-        // exercises one piece in isolation:
-        //   - Overlay rendering only (no inference, no UIA)
-        //   - Inference only (no overlay, prints to a message box)
-        //   - Inference + overlay (synthetic anchor, fixed prompt)
-        var diagMenu = new MenuItem { Header = "Diagnostics" };
-        var testOverlay = new MenuItem { Header = "Show test overlay (5s)" };
-        testOverlay.Click += async (_, _) => await ShowTestOverlay();
-        var testGenerate = new MenuItem { Header = "Run test generation" };
-        testGenerate.Click += async (_, _) => await RunTestGeneration();
-        var testFull = new MenuItem { Header = "Full pipeline: generate + show overlay" };
-        testFull.Click += async (_, _) => await RunFullPipelineTest();
-        diagMenu.Items.Add(testOverlay);
-        diagMenu.Items.Add(testGenerate);
-        diagMenu.Items.Add(testFull);
-
+        var reportItem = new MenuItem { Header = "Report a Bug…" };
+        reportItem.Click += (_, _) => BugReport.Open(host);
+        var versionItem = new MenuItem { Header = $"Cotabby {Branding.Version}", IsEnabled = false };
         var quitItem = new MenuItem { Header = "Quit Cotabby" };
         quitItem.Click += (_, _) => Application.Current.Shutdown();
 
         var menu = new ContextMenu();
-        menu.Items.Add(_statusItem);
-        menu.Items.Add(new Separator());
-        menu.Items.Add(_enabledItem);
-        menu.Items.Add(_modelMenu);
-        menu.Items.Add(_lengthMenu);
-        menu.Items.Add(openSettingsItem);
-        menu.Items.Add(welcomeItem);
-        menu.Items.Add(diagMenu);
-        menu.Items.Add(new Separator());
-        menu.Items.Add(quitItem);
+        foreach (var item in new Control[]
+                 {
+                     _statusItem, _wordCountItem, new Separator(),
+                     _enabledItem, _pauseMenu, _resumeItem, new Separator(),
+                     _clipboardItem, _screenItem, new Separator(),
+                     _engineMenu, _modelMenu, _lengthMenu, new Separator(),
+                     settingsItem, welcomeItem, reportItem, new Separator(),
+                     versionItem, quitItem,
+                 })
+        {
+            menu.Items.Add(item);
+        }
+        // Refreshing on open keeps a pause that expired in the background from showing as active.
+        menu.Opened += (_, _) => Refresh(menuOpen: true);
         _tray.ContextMenu = menu;
+        _tray.TrayLeftMouseUp += (_, _) => SettingsWindow.ShowOrFocus(host);
+
+        host.SettingsApplied += Refresh;
+        host.ModelStatusChanged += SetStatus;
+        Refresh();
     }
 
-    private void SetLengthPreset(string id)
+    /// <summary>Shows a transient status such as a load failure. Null returns to the normal status.</summary>
+    private void SetStatus(string? text) => Application.Current.Dispatcher.BeginInvoke(() =>
     {
-        _host.Settings.CompletionLengthPreset = id;
-        _host.PersistSettings();
-        foreach (object item in _lengthMenu.Items)
+        _statusOverride = text;
+        Refresh();
+    });
+
+    private void Refresh() => Refresh(_tray.ContextMenu?.IsOpen == true);
+
+    private void Refresh(bool menuOpen)
+    {
+        var settings = _host.Settings;
+        bool paused = settings.Pause?.IsActive(DateTimeOffset.Now) == true;
+        bool local = settings.Engine == EngineKind.Local;
+
+        _statusItem.Header = _statusOverride ?? _host.Status().Text;
+        _tray.ToolTipText = $"Cotabby · {_statusItem.Header}";
+
+        long words = _host.Coordinator.Metrics.WordsAccepted;
+        _wordCountItem.Header = $"{words:N0} words completed";
+        _wordCountItem.Visibility = Ui.Shown(settings.ShowTrayWordCount && words > 0);
+
+        _enabledItem.IsChecked = settings.Enabled;
+        _pauseMenu.Visibility = Ui.Shown(settings.Enabled && !paused);
+        _resumeItem.Visibility = Ui.Shown(settings.Enabled && paused);
+        _clipboardItem.IsChecked = settings.ClipboardContext;
+        _screenItem.IsChecked = settings.ScreenContext && _host.ScreenContextAvailable;
+
+        Check(_engineMenu, settings.Engine.ToString());
+        // The local model is only loaded for the local engine, as upstream hides its Model row.
+        _modelMenu.Visibility = Ui.Shown(local);
+        // Listing the models reads the models folder, so a built menu waits until it is open to be seen.
+        if (local && (menuOpen || _modelMenu.Items.Count == 0)) RebuildModelMenu();
+
+        var (low, high) = WordCountPreset.Clamp(settings.CustomLowWords, settings.CustomHighWords);
+        _customLengthItem.Header = $"Custom ({low}–{high} words)";
+        Check(_lengthMenu, settings.UseCustomWordRange ? CustomLengthTag : settings.CompletionLengthPreset);
+    }
+
+    /// <summary>Rebuilt each time so a model dropped into the folder shows up without a restart.</summary>
+    private void RebuildModelMenu()
+    {
+        _modelMenu.Items.Clear();
+        foreach (var model in ModelCatalog.Available())
         {
-            if (item is MenuItem mi && mi.Tag is string tagId)
-            {
-                mi.IsChecked = tagId == id;
-            }
+            var item = new MenuItem { Header = model.DisplayName, ToolTip = model.Subtitle, Tag = model.Id };
+            item.Click += (_, _) => SwitchModel(model.Id);
+            _modelMenu.Items.Add(item);
+        }
+        // The check follows the model that actually runs, which power switching may have chosen.
+        Check(_modelMenu, _host.EffectiveModelId);
+
+        var folderItem = new MenuItem { Header = "Open Models Folder" };
+        folderItem.Click += (_, _) => EnginePane.OpenModelsFolder();
+        _modelMenu.Items.Add(new Separator());
+        _modelMenu.Items.Add(folderItem);
+    }
+
+    private static void Check(MenuItem menu, string? selectedTag)
+    {
+        foreach (var item in menu.Items.OfType<MenuItem>())
+        {
+            if (item.Tag is string tag) item.IsChecked = tag == selectedTag;
         }
     }
 
-    private async Task ShowTestOverlay()
+    private void SwitchModel(string id)
     {
-        var overlay = (Cotabby.App.Overlay.GhostOverlayWindow)_host.Overlay;
-        // Place at logical (100,100) of primary monitor. Use Win32 work-area
-        // so it lands in physical-pixel space the way real usage does.
-        var anchor = new ScreenRect(100, 100, 1, 24);
-        SetStatus("Test overlay should appear at (100,100) for 5s.");
-        overlay.Show("=== COTABBY TEST OVERLAY — if you see this, rendering works ===", anchor);
-        await Task.Delay(5000);
-        overlay.Hide();
-        SetStatus("Test overlay done.");
-    }
-
-    private async Task RunTestGeneration()
-    {
-        if (!_host.Runtime.IsReady)
+        _host.SelectModel(id);
+        if (ModelCatalog.FindById(id) is { } model && !ModelDownloader.IsCached(model))
         {
-            MessageBox.Show("Model not loaded yet. Wait for the status to say Ready first.",
-                "Cotabby diagnostic", MessageBoxButton.OK, MessageBoxImage.Warning);
+            // Downloads are several GB, so they start from Settings where progress is visible.
+            SettingsWindow.ShowOrFocus(_host);
             return;
         }
-        SetStatus("Generating test completion…");
-        var engine = (ISuggestionEngine)_host.Services.GetService(typeof(ISuggestionEngine))!;
-        var request = new SuggestionRequest
-        {
-            RequestId = "diag",
-            Prefix = "def fibonacci(n):\n    if n < 2:\n        return n\n    return ",
-            Suffix = string.Empty,
-            HostApp = "diag",
-            SingleLine = false,
-            MaxTokens = 64,
-        };
-        var sb = new System.Text.StringBuilder();
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        await foreach (var chunk in engine.GenerateAsync(request, CancellationToken.None))
-        {
-            if (chunk.IsFinal) break;
-            sb.Append(chunk.Text);
-        }
-        sw.Stop();
-        SetStatus($"Test generation done in {sw.ElapsedMilliseconds} ms.");
-        MessageBox.Show($"Engine returned in {sw.ElapsedMilliseconds} ms:\n\n{sb}",
-            "Cotabby diagnostic", MessageBoxButton.OK, MessageBoxImage.Information);
-    }
-
-    private async Task RunFullPipelineTest()
-    {
-        if (!_host.Runtime.IsReady)
-        {
-            MessageBox.Show("Model not loaded yet. Wait for the status to say Ready first.",
-                "Cotabby diagnostic", MessageBoxButton.OK, MessageBoxImage.Warning);
-            return;
-        }
-        SetStatus("Full pipeline test in progress…");
-        var engine = (ISuggestionEngine)_host.Services.GetService(typeof(ISuggestionEngine))!;
-        var overlay = (Cotabby.App.Overlay.GhostOverlayWindow)_host.Overlay;
-        var request = new SuggestionRequest
-        {
-            RequestId = "diag-full",
-            Prefix = "def fibonacci(n):\n    if n < 2:\n        return n\n    return ",
-            Suffix = string.Empty,
-            HostApp = "diag",
-            SingleLine = false,
-            MaxTokens = 32,
-        };
-        var anchor = new ScreenRect(100, 100, 1, 24);
-        string accumulated = string.Empty;
-        bool shown = false;
-        await foreach (var chunk in engine.GenerateAsync(request, CancellationToken.None))
-        {
-            if (chunk.IsFinal) break;
-            accumulated += chunk.Text;
-            if (string.IsNullOrEmpty(accumulated)) continue;
-            if (!shown) { overlay.Show(accumulated, anchor); shown = true; }
-            else { overlay.Update(accumulated); }
-        }
-        await Task.Delay(5000);
-        overlay.Hide();
-        SetStatus("Full pipeline test done.");
-    }
-
-    public void SetStatus(string text) =>
-        Application.Current.Dispatcher.Invoke(() => _statusItem.Header = text);
-
-    private void OnToggleEnabled(object? sender, RoutedEventArgs e)
-    {
-        _host.Settings.Enabled = _enabledItem.IsChecked;
-        _host.PersistSettings();
-        _host.Coordinator.Enabled = _enabledItem.IsChecked;
-    }
-
-    private async Task SwitchModelAsync(string id)
-    {
-        _host.Settings.ActiveModelId = id;
-        _host.PersistSettings();
-
-        foreach (object item in _modelMenu.Items)
-        {
-            if (item is MenuItem mi && mi.Tag is string tagId)
-            {
-                mi.IsChecked = tagId == id;
-            }
-        }
-
-        SetStatus("Downloading / loading model…");
-        try
-        {
-            await _host.EnsureModelReadyAsync(null, CancellationToken.None);
-            SetStatus($"Ready · {_host.Runtime.ActiveModel?.DisplayName ?? "?"}");
-        }
-        catch (Exception ex)
-        {
-            SetStatus($"Model load failed: {ex.Message}");
-        }
-    }
-
-    private static void TrySetIcon(TaskbarIcon tray)
-    {
-        // Prefer the real Cotabby app icon (the peeking cat, embedded as a WPF
-        // resource); fall back to a drawn placeholder so a packaging mistake
-        // never leaves the tray icon invisible.
-        try
-        {
-            var res = System.Windows.Application.GetResourceStream(
-                new Uri("pack://application:,,,/Assets/Cotabby.ico"));
-            if (res is not null)
-            {
-                using var stream = res.Stream;
-                tray.Icon = new Icon(stream);
-                return;
-            }
-        }
-        catch (Exception) { /* fall through to the placeholder */ }
-
-        try
-        {
-            tray.Icon = BuildFallbackIcon();
-        }
-        catch (Exception) { /* H.NotifyIcon falls back to its default */ }
-    }
-
-    /// <summary>Blue rounded square with a white "C" — only used if the real
-    /// icon resource failed to load.</summary>
-    private static Icon BuildFallbackIcon()
-    {
-        using var bmp = new Bitmap(32, 32);
-        using (var g = Graphics.FromImage(bmp))
-        {
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
-            using var bg = new SolidBrush(Color.FromArgb(255, 33, 89, 200));
-            using var path = RoundedRect(new Rectangle(0, 0, 32, 32), 7);
-            g.FillPath(bg, path);
-            using var fg = new SolidBrush(Color.White);
-            using var font = new Font("Segoe UI", 18f, System.Drawing.FontStyle.Bold, GraphicsUnit.Pixel);
-            var sz = g.MeasureString("C", font);
-            g.DrawString("C", font, fg, (32 - sz.Width) / 2f, (32 - sz.Height) / 2f - 1);
-        }
-        // Bitmap -> Icon via HICON. The caller owns disposal of the returned Icon.
-        IntPtr hicon = bmp.GetHicon();
-        return (Icon)Icon.FromHandle(hicon).Clone();
-    }
-
-    private static System.Drawing.Drawing2D.GraphicsPath RoundedRect(Rectangle r, int radius)
-    {
-        var p = new System.Drawing.Drawing2D.GraphicsPath();
-        int d = radius * 2;
-        p.AddArc(r.X, r.Y, d, d, 180, 90);
-        p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
-        p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
-        p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
-        p.CloseFigure();
-        return p;
+        _ = _host.LoadSelectedModelAsync();
     }
 
     public void Dispose()
     {
+        _host.SettingsApplied -= Refresh;
+        _host.ModelStatusChanged -= SetStatus;
         _tray.Dispose();
     }
 }

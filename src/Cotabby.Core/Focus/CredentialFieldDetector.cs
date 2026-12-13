@@ -1,15 +1,24 @@
+using System.Text.RegularExpressions;
+
 namespace Cotabby.Core.Focus;
 
-/// <summary>Recognizes single-line sign-in and verification fields.</summary>
-public static class CredentialFieldDetector
+/// <summary>
+/// Recognizes sign-in and verification fields (email, username, phone, one-time
+/// codes, card numbers) where a completion would only guess at who the user is.
+/// Applies to one-line inputs only (see <see cref="FocusedField.IsTextFieldRole"/>). A document
+/// labelled "email" is an email body, which is where completions belong. Every signal is matched
+/// by whole words or whole id parts so "Email subject" and "phonebook-search" stay ordinary fields.
+/// </summary>
+public static partial class CredentialFieldDetector
 {
+    public const string BlockedReason = "Sign-in and verification fields are left alone.";
+
     private static readonly string[] LabelKeywords =
     [
         "email", "e-mail", "username", "user name", "user id", "userid", "login", "log in", "sign in",
         "phone", "mobile number", "password", "passcode", "pin", "one-time", "one time code",
         "verification code", "security code", "otp", "2fa", "two-factor", "authentication code",
         "card number", "cvc", "cvv", "expiry", "expiration",
-        "passphrase", "pass phrase", "security answer", "recovery code",
     ];
 
     private static readonly string[] ProseLabelWords =
@@ -32,90 +41,87 @@ public static class CredentialFieldDetector
         "current", "new", "primary", "your", "enter",
     ];
 
+    /// <summary>Longer ids are generated names and not the name of a sign-in field.</summary>
     private const int MaximumIdentifierLength = 64;
 
-    /// <summary>Checks the whole metadata/text signature. Document and Pane are intentionally excluded.</summary>
-    public static bool IsCredentialField(
-        string controlType,
-        IEnumerable<string?> labels,
-        string? automationId,
-        string? text,
-        bool isPassword = false)
-    {
-        if (isPassword) return true;
-        if (controlType is not ("Edit" or "ComboBox")) return false;
+    public static bool IsCredentialField(FocusedField field) =>
+        field.IsTextFieldRole
+        && (LabelNamesCredential(field.Label)
+            || LabelNamesCredential(field.HelpText)
+            || IdentifierNamesCredential(field.AutomationId)
+            || LooksLikeAddressEntry(field.Text));
 
-        if (labels.Any(label => label is not null && LabelNamesCredential(label))) return true;
-        if (IdentifierNamesCredential(automationId)) return true;
-        return LooksLikeAddressEntry(text);
+    /// <summary>True when the label holds a credential keyword and no word that makes it describe prose.</summary>
+    private static bool LabelNamesCredential(string? label)
+    {
+        if (string.IsNullOrEmpty(label)) return false;
+        var lower = label.ToLowerInvariant();
+        return LabelKeywords.Any(k => ContainsWord(k, lower))
+            && !ProseLabelWords.Any(w => ContainsWord(w, lower));
     }
 
-    /// <summary>Matches a credential label as whole words, unless it describes prose.</summary>
-    public static bool LabelNamesCredential(string label)
-    {
-        ArgumentNullException.ThrowIfNull(label);
-        return LabelKeywords.Any(word => ContainsWord(label, word))
-            && !ProseLabelWords.Any(word => ContainsWord(label, word));
-    }
-
-    /// <summary>Matches a complete, bounded identifier segmented by known vocabulary.</summary>
+    /// <summary>
+    /// True when the whole id splits into known id parts and at least one names a
+    /// credential. Case, separators and digits are ignored.
+    /// </summary>
     public static bool IdentifierNamesCredential(string? identifier)
     {
         if (string.IsNullOrEmpty(identifier)) return false;
-        var characters = identifier.ToLowerInvariant().Where(char.IsLetterOrDigit).ToArray();
-        if (characters.Length is 0 or > MaximumIdentifierLength) return false;
+        var text = new string(identifier.ToLowerInvariant().Where(char.IsLetterOrDigit).ToArray());
+        if (text.Length == 0 || text.Length > MaximumIdentifierLength) return false;
 
-        // reach[i] records whether the prefix ending at i has a valid vocabulary split,
-        // and whether any such split contains a credential word.
-        var reach = new bool?[characters.Length + 1];
+        // reach[i] is null when no split of the first i characters exists, false when one
+        // exists, and true when one exists that includes a credential word.
+        var reach = new bool?[text.Length + 1];
         reach[0] = false;
-        for (int start = 0; start < characters.Length; start++)
+        for (int start = 0; start < text.Length; start++)
         {
-            if (reach[start] is not bool namesCredential) continue;
-            if (char.IsDigit(characters[start]))
-                reach[start + 1] = reach[start + 1] == true || namesCredential;
-
-            foreach (string word in CredentialIdentifierWords)
-                Advance(word, true);
-            foreach (string word in QualifierIdentifierWords)
-                Advance(word, false);
-
-            void Advance(string word, bool isCredential)
+            if (reach[start] is not { } namesCredential) continue;
+            if (char.IsDigit(text[start]))
             {
-                if (start + word.Length > characters.Length) return;
-                for (int offset = 0; offset < word.Length; offset++)
-                    if (characters[start + offset] != word[offset]) return;
-                int end = start + word.Length;
-                reach[end] = reach[end] == true || namesCredential || isCredential;
+                reach[start + 1] = (reach[start + 1] ?? false) || namesCredential;
             }
+            Extend(reach, text, start, CredentialIdentifierWords, true);
+            Extend(reach, text, start, QualifierIdentifierWords, namesCredential);
         }
-        return reach[^1] == true;
+        return reach[text.Length] == true;
     }
 
-    /// <summary>Recognizes one complete or incomplete address-shaped token.</summary>
+    private static void Extend(bool?[] reach, string text, int start, string[] words, bool namesCredential)
+    {
+        foreach (var word in words)
+        {
+            if (string.CompareOrdinal(text, start, word, 0, word.Length) != 0) continue;
+            int end = start + word.Length;
+            reach[end] = (reach[end] ?? false) || namesCredential;
+        }
+    }
+
+    /// <summary>
+    /// True when the whole value is one address shaped token, finished or still being
+    /// typed. A slash or a colon before the at sign marks a URL instead.
+    /// </summary>
     public static bool LooksLikeAddressEntry(string? text)
     {
-        if (string.IsNullOrWhiteSpace(text)) return false;
-        string candidate = text.Trim();
-        int at = candidate.IndexOf('@');
-        if (at <= 0 || candidate.IndexOf('@', at + 1) >= 0) return false;
-        string localAndDomain = candidate;
-        return !localAndDomain.Any(char.IsWhiteSpace)
-            && !localAndDomain.Contains('/')
-            && !localAndDomain.Contains(':');
+        var trimmed = text?.Trim();
+        return !string.IsNullOrEmpty(trimmed) && AddressEntry().IsMatch(trimmed);
     }
 
-    private static bool ContainsWord(string label, string word)
+    [GeneratedRegex(@"^[^\s@/:]+@[^\s@/:]*$")]
+    private static partial Regex AddressEntry();
+
+    private static bool ContainsWord(string keyword, string label)
     {
-        int start = 0;
-        while ((start = label.IndexOf(word, start, StringComparison.OrdinalIgnoreCase)) >= 0)
+        int from = 0;
+        while (true)
         {
-            int end = start + word.Length;
-            bool before = start == 0 || !char.IsLetterOrDigit(label[start - 1]);
-            bool after = end == label.Length || !char.IsLetterOrDigit(label[end]);
-            if (before && after) return true;
-            start = end;
+            int at = label.IndexOf(keyword, from, StringComparison.Ordinal);
+            if (at < 0) return false;
+            int end = at + keyword.Length;
+            bool boundaryBefore = at == 0 || !char.IsLetterOrDigit(label[at - 1]);
+            bool boundaryAfter = end == label.Length || !char.IsLetterOrDigit(label[end]);
+            if (boundaryBefore && boundaryAfter) return true;
+            from = end;
         }
-        return false;
     }
 }

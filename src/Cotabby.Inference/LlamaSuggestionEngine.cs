@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using Cotabby.Core.Support;
 using Cotabby.Core.Suggestions;
 using Microsoft.Extensions.Logging;
@@ -6,35 +5,24 @@ using Microsoft.Extensions.Logging;
 namespace Cotabby.Inference;
 
 /// <summary>
-/// Spell backend contract for the seam guard. The App layer adapts whatever
-/// spell checker is available on the machine; when none is registered the
-/// engine keeps every word "known" and the guard degrades to its pure
-/// junk-run rule.
-/// </summary>
-public interface ISpellAssessor
-{
-    /// <summary>Assess one candidate word for the seam guard.</summary>
-    SpellingAssessment Assess(string word);
-}
-
-/// <summary>
-/// LLamaSharp-backed <see cref="ISuggestionEngine"/>. Mirrors the macOS
-/// llama path: render a base-model conditioning prompt (persona / language
-/// preface + caret prefix), run one constrained greedy decode on the
-/// persistent runtime core, normalize the result once, and surface it as a
-/// single final chunk.
+/// LLamaSharp-backed <see cref="ISuggestionEngine"/>. It renders a base-model conditioning prompt
+/// (preface plus the exact caret prefix), runs one constrained decode on the persistent runtime
+/// core, normalizes the result once and surfaces it as a single final chunk.
 /// </summary>
 /// <remarks>
-/// There is intentionally no token streaming: the upstream app presents the
-/// whole normalized suggestion at once, because half the quality problems
-/// (prompt echo, chat leaks, trailing dups) are only detectable on the full
-/// string. Emitting one final chunk keeps the coordinator's streaming
-/// interface intact while matching upstream behavior.
+/// The whole normalized suggestion is presented at once, because prompt echo, chat leaks and
+/// trailing duplicates are only detectable on the full string. Partial results only let the
+/// coordinator keep a request alive while the user types the words it is producing.
 /// </remarks>
 public sealed class LlamaSuggestionEngine : ISuggestionEngine
 {
     private readonly LlamaRuntimeManager _runtime;
     private readonly ILogger<LlamaSuggestionEngine> _logger;
+    private readonly Lock _prewarmLock = new();
+
+    // Guarded by _prewarmLock. Removed from here before its owner disposes it, so a cancel made
+    // under the lock never reaches a disposed source.
+    private CancellationTokenSource? _prewarm;
 
     public LlamaSuggestionEngine(LlamaRuntimeManager runtime, ILogger<LlamaSuggestionEngine> logger)
     {
@@ -44,143 +32,136 @@ public sealed class LlamaSuggestionEngine : ISuggestionEngine
 
     public bool IsReady => _runtime.IsReady;
 
-    public async IAsyncEnumerable<SuggestionChunk> GenerateAsync(
-        SuggestionRequest request,
-        [EnumeratorCancellation] CancellationToken ct)
+    public bool SpacingIsExact => true;
+
+    /// <summary>
+    /// Evaluates the prompt <paramref name="request"/> would generate from, without sampling, so
+    /// the first real request in a field only evaluates what was typed since. The prompt is
+    /// rendered exactly as <see cref="GenerateAsync"/> renders it.
+    /// </summary>
+    /// <remarks>
+    /// Best effort: failures are logged and swallowed, because a missed prewarm costs nothing the
+    /// cold path would not pay anyway. A newer prewarm or any generation cancels the one in
+    /// flight, so a real request never waits behind a prewarm for longer than one short chunk.
+    /// </remarks>
+    public async Task PrewarmAsync(SuggestionRequest request, CancellationToken ct)
     {
+        var core = _runtime.Core;
+        if (core is null) return;
+        string prompt = RenderPrompt(request, core);
+        if (prompt.Length == 0) return;
+
+        using var prewarm = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        lock (_prewarmLock)
+        {
+            _prewarm?.Cancel();
+            _prewarm = prewarm;
+        }
+        try
+        {
+            await core.PrewarmAsync(prompt, OptionsFor(request), prewarm.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+            // The model was unloaded meanwhile.
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Req {ReqId}: prewarm skipped.", request.RequestId);
+        }
+        finally
+        {
+            lock (_prewarmLock)
+            {
+                if (_prewarm == prewarm) _prewarm = null;
+            }
+        }
+    }
+
+    public async Task<string> GenerateAsync(
+        SuggestionRequest request, CancellationToken ct, Action<string>? onPartial = null)
+    {
+        // A prewarm still running must not make this request wait behind it for the gate.
+        CancelPrewarm();
+
         var core = _runtime.Core;
         if (core is null)
         {
             _logger.LogWarning("Generate called while runtime not ready (req={ReqId}).", request.RequestId);
-            yield return new SuggestionChunk(string.Empty, IsFinal: true);
-            yield break;
+            return string.Empty;
         }
 
-        var options = new LlamaGenerationOptions
+        var options = OptionsFor(request);
+        string prompt = RenderPrompt(request, core);
+        if (prompt.Length == 0) return string.Empty;
+        // Every partial and the final text are normalized against the same request.
+        var normalizer = new CompletionNormalizer(prompt, request);
+        if (onPartial is not null)
         {
-            MaxTokens = request.MaxTokens,
-            SingleLine = request.SingleLine,
-            ForceWordContinuation =
-                MidWordContinuationPolicy.ShouldForceContinuation(request.Prefix, request.Suffix),
-        };
-
-        // FIM is used only when the caret is genuinely mid-line (real text
-        // follows on the same line) AND the model exposes infill markers.
-        // Everything else goes through the base continuation prompt.
-        bool useFim = core.SupportsFillInMiddle && HasMeaningfulSuffix(request.Suffix);
-
-        int maxPromptTokens = CompletionPromptBudget.ForContext(core.ContextSizeTokens, request.MaxTokens);
-        if (maxPromptTokens < 3)
-        {
-            yield return new SuggestionChunk(string.Empty, IsFinal: true);
-            yield break;
-        }
-        string prompt;
-        LLama.Native.LLamaToken[] promptTokens;
-        if (useFim)
-        {
-            prompt = request.Prefix; // for normalization echo checks
-            promptTokens = core.BuildFimTokens(request.Prefix, request.Suffix, maxPromptTokens);
-        }
-        else
-        {
-            prompt = CompletionPromptBuilder.Build(request, core.ContextSizeTokens,
-                text => core.TokenizeText(text, addBos: core.Vocab.ShouldAddBOS).Length);
-            if (prompt.Length == 0)
+            options = options with
             {
-                yield return new SuggestionChunk(string.Empty, IsFinal: true);
-                yield break;
-            }
-            promptTokens = core.TokenizeText(prompt, addBos: core.Vocab.ShouldAddBOS);
+                OnPartial = raw =>
+                {
+                    string text = normalizer.Normalize(raw).Text;
+                    if (text.Length > 0) onPartial(text);
+                },
+            };
         }
 
         string raw;
         try
         {
-            raw = await core.GenerateAsync(promptTokens, options, ct).ConfigureAwait(false);
+            // A prewarm that started while the prompt was rendered could otherwise take the free
+            // gate first and evaluate a cold prompt with nothing left to cancel it. Nothing awaits
+            // between here and the gate.
+            CancelPrewarm();
+            raw = await core.GenerateAsync(prompt, options, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
-            yield break;
+            return string.Empty;
         }
-
-        if (ct.IsCancellationRequested) yield break;
-
-        var normalized = SuggestionTextNormalizer.Normalize(
-            raw, prompt, request.Prefix, request.Suffix, request.SingleLine);
-
-        if (normalized.IsSuppressed)
+        catch (ObjectDisposedException)
         {
-            if (normalized.Reason != SuppressionReason.EmptyGeneration)
-            {
-                _logger.LogInformation(
-                    "Req {ReqId}: suppressed ({Reason}); raw length={RawLength}.",
-                    request.RequestId, normalized.Reason, raw.Length);
-            }
-            yield return new SuggestionChunk(string.Empty, IsFinal: true);
-            yield break;
+            // The model was unloaded or switched after this request picked up its core.
+            _logger.LogDebug("Req {ReqId}: the model was unloaded before generation.", request.RequestId);
+            return string.Empty;
         }
 
-        // Last line of defense before display: junk punctuation runs and
-        // mid-word splices that misspell the word being typed read as glitches,
-        // so showing nothing beats showing them. The leading-word check is
-        // intentionally fail-open for names and jargon: a typo the spell
-        // backend can correct is suppressed, unknown-but-uncorrectable
-        // vocabulary still passes. The spell lookup runs at most once per
-        // generation, in the two cases the guard actually needs it.
-        var seamVerdict = CompletionSeamGuard.Verdict(
-            request.Prefix, normalized.Text, _spellingAssessment);
-        if (seamVerdict != SeamGuardVerdict.Allow)
+        if (ct.IsCancellationRequested) return string.Empty;
+
+        var normalized = normalizer.Normalize(raw);
+
+        if (normalized.Suppression is { } suppression && suppression != CompletionSuppressionReason.EmptyGeneration)
         {
-            _logger.LogInformation(
-                "Req {ReqId}: suppressed (seamGuard:{Reason}); raw length={RawLength}.",
-                request.RequestId, seamVerdict, raw.Length);
-            yield return new SuggestionChunk(string.Empty, IsFinal: true);
-            yield break;
+            _logger.LogInformation("Req {ReqId}: suppressed ({Reason}).", request.RequestId, suppression);
+            _logger.LogDebug("Req {ReqId}: raw=\"{Raw}\".", request.RequestId, LogText.Escape(raw));
         }
-
-        _logger.LogInformation(
-            "Req {ReqId}: suggestion length={Length} (raw {RawLen} chars).",
-            request.RequestId, normalized.Text.Length, raw.Length);
-        yield return new SuggestionChunk(normalized.Text, IsFinal: false);
-        yield return new SuggestionChunk(string.Empty, IsFinal: true);
+        return normalized.Text;
     }
 
-    /// <summary>
-    /// Collapses native typo detection and correction availability into the
-    /// seam guard's single spelling contract, mirroring the macOS coordinator's
-    /// adapter. Windows has no always-on NSSpellChecker equivalent: a null
-    /// provider makes every word "known" and the guard degrades to its pure
-    /// junk-run rule. The App layer injects an ISpellAssessor when it is
-    /// available on this machine.
-    /// </summary>
-    internal Func<string, SpellingAssessment> _spellingAssessment { private get; set; } =
-        _ => SpellingAssessment.Known;
-
-    /// <summary>Injectable spell backend for the seam guard (null = no spell checking).</summary>
-    public ISpellAssessor? SpellAssessor
+    private void CancelPrewarm()
     {
-        get => _spellBackend;
-        set
+        lock (_prewarmLock)
         {
-            _spellBackend = value;
-            _spellingAssessment = value is null
-                ? static _ => SpellingAssessment.Known
-                : value.Assess;
+            _prewarm?.Cancel();
+            _prewarm = null;
         }
     }
-    private ISpellAssessor? _spellBackend;
 
-    private static bool HasMeaningfulSuffix(string suffix)
+    /// <summary>The prompt for <paramref name="request"/>. The whole output allowance has to fit beside it.</summary>
+    private static string RenderPrompt(SuggestionRequest request, LlamaRuntimeCore core) =>
+        CompletionPipeline.Prompt(
+            request,
+            PromptTokenBudget.ForRequest(PromptTokenBudget.Configured(core.ContextWindowTokens), request.MaxTokens));
+
+    private static LlamaGenerationOptions OptionsFor(SuggestionRequest request) => new()
     {
-        if (string.IsNullOrEmpty(suffix)) return false;
-        for (int i = 0; i < suffix.Length; i++)
-        {
-            char c = suffix[i];
-            if (c == '\n' || c == '\r') return false;
-            if (!char.IsWhiteSpace(c)) return true;
-        }
-        return false;
-    }
-
+        MaxTokens = request.MaxTokens,
+        SingleLine = request.SingleLine,
+        SentenceStopMinimumWords = request.WordRange?.LowWords ?? 0,
+    };
 }

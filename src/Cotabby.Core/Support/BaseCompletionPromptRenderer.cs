@@ -1,47 +1,65 @@
-using System.Text;
+using Cotabby.Core.Text;
 
 namespace Cotabby.Core.Support;
 
 /// <summary>
-/// Renders the prompt for the base-model completion pipeline. Direct port of
-/// the macOS <c>BaseCompletionPromptRenderer</c>.
-///
-/// Design: a *base* model has no instruction-following channel and will
-/// happily continue a bare "Task:" line as if it were the document, so an
-/// instruction-blob prompt would leak scaffolding into the ghost text. This
-/// renderer treats the model as a pure text continuer: persona, style, and
-/// language are folded into a short conditioning preface (a base model
-/// conditions on description, it does not obey commands), and the caret
-/// prefix is the LAST thing in the prompt with trailing whitespace trimmed so
-/// generation begins at a clean word boundary.
+/// Renders the prompt for the base-model completion pipeline.
+/// <para>
+/// A base model has no instruction-following channel and will continue a bare "Task:" line as if
+/// it were the document. This renderer treats the model as a pure text continuer. Persona,
+/// language and supporting context are folded into a short conditioning preface, and the exact
+/// caret prefix is the last thing in the prompt. Spaces, line breaks and indentation remain part of
+/// the text the model continues.
+/// </para>
+/// Sections are budgeted through <see cref="PromptSectionBudget"/> so a large glossary or clipboard
+/// can never crowd out the caret text.
 /// </summary>
 public static class BaseCompletionPromptRenderer
 {
     /// <summary>Total character budget for the preface plus caret prefix.</summary>
-    public const int DefaultContextBudget = 2400;
+    public const int DefaultContextBudget = 6400;
 
+    /// <summary>Bound on the quoted text after the caret.</summary>
+    private const int MaxFollowingCharacters = 192;
+
+    /// <param name="prefixText">The windowed text before the caret, rendered last and verbatim.</param>
+    /// <param name="userName">The writer's name, stated only at a sign-off.</param>
+    /// <param name="trailingText">Text after the caret, quoted as reference material.</param>
+    /// <param name="extendedContext">Free-form notes from the user.</param>
+    /// <param name="languageInstruction">Language conditioning sentence.</param>
+    /// <param name="clipboardContext">Distilled clipboard text.</param>
+    /// <param name="surfaceLines">Composed description of the writing surface, one fact group per line.</param>
+    /// <param name="historyExamples">Passages of the user's own earlier writing.</param>
+    /// <param name="screenContext">Recognized text near the field on screen.</param>
+    /// <param name="maxScreenCharacters">Cap on the screen section, smaller for the endpoint.</param>
+    /// <param name="screenPriority">Budget priority of the screen section, lower for the endpoint.</param>
+    /// <param name="contextBudget">Character budget, used when no token budget is given.</param>
+    /// <param name="tokenBudget">When given, sections fill against estimated tokens instead of characters.</param>
     public static string Prompt(
         string prefixText,
         string? userName = null,
-        IReadOnlyList<string>? customRules = null,
-        string? languageInstruction = null,
+        string trailingText = "",
         string? extendedContext = null,
+        string? languageInstruction = null,
+        string? clipboardContext = null,
+        IReadOnlyList<string>? surfaceLines = null,
+        IReadOnlyList<string>? historyExamples = null,
+        string? screenContext = null,
+        int maxScreenCharacters = 4000,
+        int screenPriority = 45,
         int contextBudget = DefaultContextBudget,
-        int? tokenBudget = null,
-        Func<string, int>? tokenCounter = null)
+        int? tokenBudget = null)
     {
-        if (tokenBudget.HasValue) ArgumentNullException.ThrowIfNull(tokenCounter);
-        if (contextBudget <= 0 || tokenBudget is <= 0) return string.Empty;
-        var trimmedPrefix = TrimTrailingWhitespace(prefixText);
-
         var sections = new List<PromptSection>();
-        if (PersonaLine(userName) is { } persona)
+        // The surface description leads the preface. Knowing the writing surface is the strongest
+        // situational cue a base model gets.
+        if (surfaceLines is { Count: > 0 })
+        {
+            sections.Add(ContextSection("surface", string.Join(' ', surfaceLines), priority: 70, maxChars: 240));
+        }
+        if (PersonaLine(userName, prefixText) is { } persona)
         {
             sections.Add(ContextSection("persona", persona, priority: 60, maxChars: 200));
-        }
-        if (StyleLine(customRules) is { } style)
-        {
-            sections.Add(ContextSection("style", style, priority: 55, maxChars: 300));
         }
         if (NonEmpty(languageInstruction) is { } language)
         {
@@ -49,153 +67,104 @@ public static class BaseCompletionPromptRenderer
         }
         if (NonEmpty(extendedContext) is { } notes)
         {
+            // The cap must stay at or above the settings limit for extended context plus this
+            // label, so the full user-entered text survives.
             sections.Add(ContextSection(
-                "notes", $"Notes the writer keeps in mind: {notes}", priority: 40, maxChars: 600));
+                "notes", $"Notes the writer keeps in mind: {notes}", priority: 40, maxChars: 1300));
         }
-        // The caret prefix: top priority so it is never starved, kept by its
-        // END (the text nearest the caret), and rendered last with no label so
-        // the model continues from where the user stopped.
+        if (HistorySection(historyExamples) is { } history)
+        {
+            sections.Add(history);
+        }
+        if (NonEmpty(clipboardContext) is { } clip)
+        {
+            sections.Add(ContextSection("clipboard", $"On the clipboard: {clip}", priority: 35, maxChars: 400));
+        }
+        if (NonEmpty(screenContext) is { } screen)
+        {
+            sections.Add(ContextSection(
+                "screen", $"Nearby on screen: {screen}", priority: screenPriority, maxChars: maxScreenCharacters));
+        }
+        string followingText = new GraphemeString(trailingText).Prefix(MaxFollowingCharacters);
+        if (!ScalarSets.IsBlank(followingText))
+        {
+            // Base models share no universal fill-in-the-middle format. The existing ending is
+            // described as quoted reference material and the caret prefix stays last. The section
+            // is all or nothing, so a tight budget cannot leave an unfinished label or quote.
+            sections.Add(WholeSection("following", $"Later in the same passage:\n“{followingText}”", priority: 80)
+                with { PreservesWhitespace = true });
+        }
+        // The caret prefix has top priority so it is never starved, is kept by its end (the text
+        // nearest the caret), and is rendered last with no label.
         sections.Add(new PromptSection(
             "prefix",
-            trimmedPrefix,
+            prefixText,
             Priority: 100,
             MinChars: 1,
-            MaxChars: Math.Max(1, trimmedPrefix.Length),
-            SectionTruncation.PreserveEnd));
+            MaxChars: Math.Max(1, GraphemeString.CountOf(prefixText)),
+            SectionTruncation.PreserveEnd,
+            PreservesWhitespace: true,
+            LiveText: true));
 
-        var kept = PromptSectionBudget.Allocate(sections, contextBudget)
-            .Select(s => s with { Content = TrimSurrogateEdges(s.Content) }).ToList();
-        if (tokenBudget is { } budget)
-        {
-            FitTokenBudget(kept, budget, tokenCounter!);
-        }
-        return Render(kept);
-    }
+        var kept = tokenBudget is { } tokens
+            ? PromptSectionBudget.Allocate(sections, tokens, TokenCountEstimator.Estimate)
+            : PromptSectionBudget.Allocate(sections, contextBudget);
+        string prefix = kept.FirstOrDefault(s => s.Name == "prefix")?.Content ?? string.Empty;
+        var preface = kept.Where(s => s.Name != "prefix").Select(s => s.Content).ToList();
 
-    private static string Render(IReadOnlyList<PromptSection> sections)
-    {
-        var prefix = sections.FirstOrDefault(s => s.Name == "prefix")?.Content ?? string.Empty;
-        if (prefix.Length == 0) return string.Empty;
-        var preface = sections.Where(s => s.Name != "prefix" && s.Content.Length > 0)
-            .Select(s => s.Content).ToList();
-        return preface.Count == 0 ? prefix : string.Join("\n", preface) + "\n\n" + prefix;
-    }
-
-    private static void FitTokenBudget(List<PromptSection> sections, int budget, Func<string, int> tokenCounter)
-    {
-        int Count()
-        {
-            int count = tokenCounter(Render(sections));
-            ArgumentOutOfRangeException.ThrowIfNegative(count);
-            return count;
-        }
-
-        if (Count() <= budget) return;
-        // Remove lower-priority conditioning before touching the caret. Measure
-        // the entire serialized prompt, including separators and tokenizer BOS.
-        var trimOrder = sections.Select((s, i) => (Section: s, Index: i))
-            .OrderBy(t => t.Section.Priority).ThenByDescending(t => t.Index).ToList();
-        foreach (var (section, index) in trimOrder)
-        {
-            sections[index] = section with { Content = string.Empty };
-            if (Count() > budget) continue;
-
-            int low = 0;
-            int high = section.Content.Length;
-            string best = string.Empty;
-            while (low <= high)
-            {
-                int length = low + (high - low) / 2;
-                var content = section.Truncation == SectionTruncation.PreserveEnd
-                    ? section.Content[^length..] : section.Content[..length];
-                content = TrimSurrogateEdges(content);
-                sections[index] = section with { Content = content.Trim() };
-                if (Count() <= budget)
-                {
-                    best = sections[index].Content;
-                    low = length + 1;
-                }
-                else
-                {
-                    high = length - 1;
-                }
-            }
-            // Token counts can be non-monotonic; use only a measured fit. The
-            // search may underfill, but must never hand an oversized prompt on.
-            sections[index] = section with { Content = best };
-            return;
-        }
-        sections.Clear();
-    }
-
-    private static string TrimSurrogateEdges(string text)
-    {
-        int start = text.Length > 0 && char.IsLowSurrogate(text[0]) ? 1 : 0;
-        int end = text.Length;
-        if (end > start && char.IsHighSurrogate(text[end - 1])) end--;
-        return text[start..end];
+        // With no context to condition on the model gets the bare text. Otherwise a blank line
+        // separates the preface from the live text without a label the model could copy.
+        return preface.Count == 0 ? prefix : string.Join('\n', preface) + "\n\n" + prefix;
     }
 
     private static PromptSection ContextSection(string name, string content, int priority, int maxChars) =>
         new(name, content, priority, MinChars: 0, maxChars, SectionTruncation.PreserveStart);
 
-    /// <summary>"Written by &lt;name&gt;." or null. Conditions the voice via authorship framing.</summary>
-    private static string? PersonaLine(string? userName) =>
-        NonEmpty(userName) is { } name ? $"Written by {name}." : null;
-
-    /// <summary>"Writing style: &lt;rules&gt;." or null.</summary>
-    private static string? StyleLine(IReadOnlyList<string>? customRules)
+    /// <summary>A section that is included in full or not at all.</summary>
+    private static PromptSection WholeSection(string name, string content, int priority)
     {
-        if (customRules is null) return null;
-        var rules = customRules
-            .Select(r => r.Trim())
-            .Where(r => r.Length > 0)
-            .ToList();
-        return rules.Count == 0 ? null : $"Writing style: {string.Join(", ", rules)}.";
+        int count = GraphemeString.CountOf(content);
+        return new(name, content, priority, MinChars: count, MaxChars: count, SectionTruncation.PreserveStart);
     }
 
-    /// <summary>Description of the writer's languages, phrased as conditioning
-    /// context (not an instruction — base models condition, they don't obey).</summary>
-    public static string? LanguageInstruction(IReadOnlyList<string>? languages)
-    {
-        if (languages is null) return null;
-        var langs = languages.Select(l => l.Trim()).Where(l => l.Length > 0).ToList();
-        if (langs.Count == 0) return null;
-        return langs.Count == 1
-            ? $"The text is written in {langs[0]}."
-            : $"The text is written in {string.Join(", ", langs[..^1])} or {langs[^1]}.";
-    }
+    private const int HistoryMaxCharacters = 760;
 
-    private static string? NonEmpty(string? text)
+    /// <summary>
+    /// The user's own earlier sentences, quoted. A base model conditions strongly on nearby text in
+    /// the same voice, so a couple of real examples pull its word choice toward how this person
+    /// writes. It sits after the stable preface and before the clipboard: the examples change only
+    /// every few words, so placing them earlier keeps more of the prompt's head cached.
+    /// <para>
+    /// All or nothing, like the following section: a trimmed history section could end on an
+    /// unclosed quote, and the model would read the caret text as part of it. Examples are dropped
+    /// whole until the section fits its cap.
+    /// </para>
+    /// </summary>
+    private static PromptSection? HistorySection(IReadOnlyList<string>? examples)
     {
-        var trimmed = (text ?? string.Empty).Trim();
-        return trimmed.Length == 0 ? null : trimmed;
-    }
-
-    /// <summary>Drops trailing spaces, tabs, and newlines so the base-model
-    /// prompt ends at a word boundary.</summary>
-    public static string TrimTrailingWhitespace(string text)
-    {
-        int end = text.Length;
-        while (end > 0 && char.IsWhiteSpace(text[end - 1])) end--;
-        return text[..end];
+        const string heading = "Earlier writing by the same author:";
+        string content = heading;
+        foreach (var example in examples ?? [])
+        {
+            string trimmed = ScalarSets.TrimWhitespaceAndNewlines(example);
+            if (trimmed.Length == 0) continue;
+            string line = $"\n“{trimmed}”";
+            if (GraphemeString.CountOf(content) + GraphemeString.CountOf(line) > HistoryMaxCharacters) continue;
+            content += line;
+        }
+        return content.Length == heading.Length ? null : WholeSection("history", content, priority: 38);
     }
 
     /// <summary>
-    /// Windows the raw caret prefix the way the macOS factory does for the
-    /// llama engine: take the last <paramref name="maxChars"/> characters,
-    /// split on whitespace, and keep the last <paramref name="maxWords"/>
-    /// words joined by single spaces. Collapsing whitespace keeps the prompt
-    /// token count predictable.
+    /// "Written by name." when the caret follows a valediction, null otherwise. At a sign-off the
+    /// name is the one token wanted, and the closing line anchors the model so nothing else leaks.
     /// </summary>
-    public static string WindowPrefix(string precedingText, int maxWords = 50, int maxChars = 1000)
+    private static string? PersonaLine(string? userName, string prefix) =>
+        NonEmpty(userName) is { } name && SignOffCue.PrecedesSignature(prefix) ? $"Written by {name}." : null;
+
+    private static string? NonEmpty(string? text)
     {
-        string window = precedingText.Length <= maxChars
-            ? precedingText
-            : precedingText[^maxChars..];
-        var words = window.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-        if (words.Length == 0) return window;
-        var kept = words.Length <= maxWords ? words : words[^maxWords..];
-        return string.Join(' ', kept);
+        string trimmed = ScalarSets.TrimWhitespaceAndNewlines(text ?? string.Empty);
+        return trimmed.Length == 0 ? null : trimmed;
     }
 }

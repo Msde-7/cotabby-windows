@@ -1,5 +1,6 @@
-using System.Threading;
+using System.IO;
 using System.Windows.Threading;
+using Cotabby.App.Inline;
 using Cotabby.Core.Emoji;
 using Cotabby.Core.Focus;
 using Cotabby.Core.Input;
@@ -9,38 +10,24 @@ using Microsoft.Extensions.Logging;
 namespace Cotabby.App.Emoji;
 
 /// <summary>
-/// Wires keyboard events into the emoji trigger state machine and drives the
-/// popup window + final insertion. Mirrors the macOS port's
-/// <c>EmojiPickerController</c>: observes the global keyboard stream
-/// alongside the suggestion coordinator. The low-level hook path consumes an
-/// atomically published focus snapshot; commit-time refresh and insertion checks
-/// run asynchronously off the hook callback.
+/// Hosts the inline <c>:emoji:</c> picker on Windows. Feeds the global keyboard stream to an
+/// <see cref="EmojiPickerSession"/>, shows its matches in the popup and replaces the typed query
+/// with the committed glyph.
 /// </summary>
 /// <remarks>
-/// Two notable Windows constraints vs the macOS port:
-/// <list type="bullet">
-///   <item>We let the trailing <c>:</c> reach the host. A successful guarded
-///   replacement erases the complete <c>:query:</c> and inserts the glyph; if
-///   focus ownership is lost, the literal text is left intact.</item>
-///   <item>Emoji handling never suppresses keyboard events. The picker is
-///   additive: a trailing-colon commit starts a guarded replacement transaction.</item>
-/// </list>
+/// Key events arrive on the hook thread, focus events on a UI Automation thread and the long pause
+/// timer on the thread pool, so every session call is serialized by one lock. The hook can only
+/// swallow a key synchronously, which is why the session runs inside the hook callback.
 /// </remarks>
-public sealed class EmojiPickerController : IDisposable
+public sealed class EmojiPickerController : InlineCaptureController
 {
-    private readonly IKeyboardHook _hook;
-    private readonly IFocusTracker _focus;
-    private readonly ITextInserter _inserter;
-    private readonly EmojiPopupWindow _popup;
-    private readonly Dispatcher _dispatcher;
-    private readonly ILogger<EmojiPickerController> _logger;
+    // How long a capture may sit untouched before it cancels itself.
+    private static readonly TimeSpan LongPause = TimeSpan.FromSeconds(8);
 
-    private readonly EmojiTriggerStateMachine _state = new();
-    private List<EmojiEntry> _matches = new();
-    private int _selected;
-    private FocusedField? _triggerField;
-
-    public bool Enabled { get; set; } = true;
+    private readonly EmojiUsageStore _usage;
+    private readonly EmojiPickerSession _session;
+    private readonly Timer _longPauseTimer;
+    private readonly object _gate = new();
 
     public EmojiPickerController(
         IKeyboardHook hook,
@@ -49,146 +36,154 @@ public sealed class EmojiPickerController : IDisposable
         EmojiPopupWindow popup,
         Dispatcher dispatcher,
         ILogger<EmojiPickerController> logger)
+        : base(hook, focus, inserter, logger)
     {
-        _hook = hook;
-        _focus = focus;
-        _inserter = inserter;
-        _popup = popup;
-        _dispatcher = dispatcher;
-        _logger = logger;
-        _hook.KeyEvent += OnKeyEvent;
+        // Commits are recorded inside the keyboard hook, which must never wait on the disk.
+        _usage = new EmojiUsageStore(UsageFilePath, write => RunInBackground("Saving emoji usage", write));
+        _session = new EmojiPickerSession(
+            () => new EmojiMatcher(EmojiCatalog.Bundled),
+            new DispatchedPanel(popup, dispatcher),
+            focus,
+            _usage,
+            (field, glyph, typedRun) =>
+                RunInBackground("Emoji commit", () => ReplaceQueryAsync(field, glyph, typedRun)));
+        _longPauseTimer = new Timer(_ => CancelCapture());
+        // The hook callback has a hard time budget and a cold decode of the catalog takes about
+        // 100 ms, so it happens here instead of on the first colon.
+        Task.Run(WarmUp);
+        Subscribe();
     }
 
-    public void Dispose()
-    {
-        _hook.KeyEvent -= OnKeyEvent;
-        _dispatcher.BeginInvoke(() => _popup.Hide());
-    }
-
-    private void OnKeyEvent(object? sender, KeyEventArgs args)
-    {
-        if (!Enabled) return;
-
-        var input = args.Event;
-        bool refreshFocus = EmojiFocusPolicy.RequiresFreshFocus(input);
-
-        // The low-level keyboard callback must never perform synchronous UIA.
-        // Current is an atomically published snapshot; the inserter performs a
-        // bounded, strong-identity/text/caret check before any mutation.
-        if (!_state.IsActive && refreshFocus && input.Character == ':')
-        {
-            _triggerField = _focus.Current;
-            if (!EmojiFocusPolicy.IsUsableTarget(_triggerField))
-            {
-                _triggerField = null;
-                return; // Don't start in fields where we can't insert anyway,
-                        // or in a sign-in/verification field we must leave alone.
-            }
-        }
-        else if (_state.IsActive && refreshFocus)
-        {
-            var liveField = _focus.Current;
-            if (!EmojiFocusPolicy.SameUsableTarget(_triggerField, liveField))
-            {
-                _state.Reset();
-                ClearPopup();
-                return;
-            }
-        }
-
-        var outcome = _state.Apply(args.Event);
-        switch (outcome)
-        {
-            case EmojiTriggerStateMachine.Outcome.QueryChanged:
-                RefreshPopup();
-                return;
-            case EmojiTriggerStateMachine.Outcome.Commit:
-                if (_matches.Count > 0 && EmojiFocusPolicy.IsUsableTarget(_triggerField))
-                {
-                    var entry = _matches[_selected];
-                    _ = CommitAsync(_triggerField!, entry);
-                }
-                ClearPopup();
-                return;
-            case EmojiTriggerStateMachine.Outcome.Cancel:
-                ClearPopup();
-                return;
-            case EmojiTriggerStateMachine.Outcome.None:
-            default:
-                return;
-        }
-    }
-
-    private void RefreshPopup()
-    {
-        _matches = EmojiMatcher.Search(_state.Query, max: 6);
-        _selected = 0;
-        // The published current snapshot must still belong to the trigger target.
-        // Replacement uses the original trigger caret and refreshes asynchronously.
-        var anchor = _triggerField?.CaretRect ?? new ScreenRect(100, 100, 1, 20);
-        _dispatcher.BeginInvoke(() => _popup.Show(_matches, _state.Query, anchor, _selected));
-    }
-
-    private void ClearPopup()
-    {
-        _matches = new List<EmojiEntry>();
-        _selected = 0;
-        _triggerField = null;
-        _dispatcher.BeginInvoke(() => _popup.Hide());
-    }
-
-    private async Task CommitAsync(FocusedField target, EmojiEntry entry)
+    /// <summary>
+    /// Does once, off the hook thread, the first-time work a capture and a commit would otherwise
+    /// do inside the hook: decoding the catalog, the first match and building the JSON
+    /// serializer that a commit uses to write the usage file. The throwaway store reads a file
+    /// that does not exist and discards its write.
+    /// </summary>
+    private void WarmUp()
     {
         try
         {
-            int eat = _state.QueryAtCommitLength;
-            string expectedTail = string.Concat(":", _state.LastCommittedQuery, ":");
-            string tailBeforeTrailingColon = expectedTail[..^1];
-            if (target.CaretOffset < 0
-                || target.CaretOffset > target.Text.Length
-                || target.CaretOffset > int.MaxValue - expectedTail.Length)
-                return;
-
-            int expectedCaretOffset = target.CaretOffset + expectedTail.Length;
-            FocusedField? liveField = null;
-
-            // Refresh off the low-level hook stack. The host may not have
-            // processed the triggering colon yet, so briefly wait for the exact
-            // tail at the original trigger caret; any same-field edit or focus
-            // change aborts.
-            for (int attempt = 0; attempt < 10; attempt++)
-            {
-                liveField = await Task.Run(_focus.Refresh).ConfigureAwait(false);
-                if (!EmojiFocusPolicy.SameUsableTarget(target, liveField)) return;
-                if (EmojiFocusPolicy.MatchesExpectedTailAtTriggerCaret(target, liveField, expectedTail)) break;
-                if (!EmojiFocusPolicy.MatchesExpectedTailAtTriggerCaret(
-                    target, liveField, tailBeforeTrailingColon)) return;
-                await Task.Delay(10).ConfigureAwait(false);
-            }
-
-            if (liveField is null
-                || !EmojiFocusPolicy.MatchesExpectedTailAtTriggerCaret(target, liveField, expectedTail)) return;
-            var result = await _inserter.ReplaceTextAsync(
-                target, eat, entry.Glyph, expectedTail, expectedCaretOffset, CancellationToken.None);
-            if (result.Status == TextReplacementStatus.Partial)
-            {
-                _logger.LogWarning(
-                    "Emoji replacement partially dispatched ({Inserted}/{Requested} input events; key release recovered={Recovered}).",
-                    result.InsertedInputCount, result.RequestedInputCount, result.KeyReleaseRecovered);
-                return;
-            }
-            if (!result.IsComplete) return;
-
-            // Deliberately logs the catalog name, not the typed query: the query
-            // is user text and is not written to the local log.
-            _logger.LogInformation(
-                "Emoji committed: catalog=\"{Catalog}\" → {Glyph} (eaten chars={Eat})",
-                entry.Name, entry.Glyph, eat);
+            new EmojiMatcher(EmojiCatalog.Bundled).Matches("smile", EmojiUsageSnapshot.Empty);
+            var scratch = Path.Combine(Path.GetTempPath(), $"cotabby-warmup-{Guid.NewGuid():N}", "emoji-usage.json");
+            new EmojiUsageStore(scratch, _ => { }).Record("smile");
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Emoji commit failed.");
+            Logger.LogDebug(ex, "Emoji picker warm-up failed.");
         }
     }
 
+    private static string UsageFilePath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Cotabby", "emoji-usage.json");
+
+    public bool Enabled
+    {
+        get => _session.Enabled;
+        set => _session.Enabled = value;
+    }
+
+    public Func<FocusedField, bool> CanCapture
+    {
+        get => _session.CanCapture;
+        set => _session.CanCapture = value;
+    }
+
+    public EmojiSkinTone PreferredSkinTone
+    {
+        get => _session.PreferredSkinTone;
+        set => _session.PreferredSkinTone = value;
+    }
+
+    public EmojiGender PreferredGender
+    {
+        get => _session.PreferredGender;
+        set => _session.PreferredGender = value;
+    }
+
+    /// <summary>Whether a capture is open, during which Tab and Escape belong to the picker.</summary>
+    public bool IsCapturing
+    {
+        get { lock (_gate) return _session.IsCapturing; }
+    }
+
+    /// <summary>Forgets recently and frequently used emoji so the picker ranks from scratch.</summary>
+    public void ClearHistory()
+    {
+        lock (_gate) _usage.Clear();
+    }
+
+    protected override void OnDispose()
+    {
+        _longPauseTimer.Dispose();
+        CancelCapture();
+    }
+
+    protected override void OnKeyEvent(object? sender, KeyEventArgs args)
+    {
+        lock (_gate)
+        {
+            if (args.Suppress)
+            {
+                // An earlier handler took this key, so the text before the caret is changing.
+                _session.Handle(EmojiTriggerInput.DismissExternally);
+            }
+            else
+            {
+                args.Suppress = _session.HandleKey(WithCommitKey(args.Event));
+            }
+            _longPauseTimer.Change(_session.IsCapturing ? LongPause : Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            if (_session.IsCapturing) _ = RunInBackground("Following the caret", FollowCaretAsync);
+        }
+    }
+
+    private async Task FollowCaretAsync()
+    {
+        if (await ReadSettledFieldAsync() is not { } field) return;
+        lock (_gate) _session.UpdateCaret(field);
+    }
+
+    protected override void OnFocusChanged(object? sender, FocusedField? field)
+    {
+        lock (_gate) _session.HandleFocusChanged(field);
+    }
+
+    private void CancelCapture()
+    {
+        lock (_gate) _session.Cancel();
+    }
+
+    /// <summary>
+    /// Deletes the typed <c>:query</c> run and inserts the glyph. Runs on the thread pool so the
+    /// synthetic keys are never posted from inside the keystroke's own hook callback.
+    /// </summary>
+    private async Task ReplaceQueryAsync(FocusedField captureField, string glyph, string typedRun)
+    {
+        // A browser can show the last letters of the query a moment after the commit key arrives.
+        // Measured from a read that is still catching up, the run would be too short and the edit
+        // would be refused, so the read waits briefly for the whole run. A run that never appears
+        // in full lost a key or was changed by the host, and then the measured run is the right one.
+        var field = Focus.Refresh() ?? captureField;
+        for (int poll = 0; poll < RunPublishPolls && !EmojiQueryRun.ShowsTypedRun(field, typedRun); poll++)
+        {
+            await Task.Delay(RunPublishPollMs).ConfigureAwait(false);
+            field = Focus.Refresh() ?? field;
+        }
+        int deleteCount = EmojiQueryRun.DeleteCount(field, typedRun.Length);
+        await ReplaceTypedAsync(field, deleteCount, glyph, "Emoji").ConfigureAwait(false);
+    }
+
+    private const int RunPublishPolls = 8;
+    private const int RunPublishPollMs = 20;
+
+    /// <summary>Marshals the session's panel calls onto the popup's UI thread.</summary>
+    private sealed class DispatchedPanel(EmojiPopupWindow popup, Dispatcher dispatcher) : IEmojiPickerPanel
+    {
+        public void Show(string query, IReadOnlyList<EmojiMatch> matches, int selectedIndex, ScreenRect caretRect) =>
+            dispatcher.BeginInvoke(() => popup.ShowMatches(query, matches, selectedIndex, caretRect));
+
+        public void SetSelectedIndex(int index) => dispatcher.BeginInvoke(() => popup.SetSelectedIndex(index));
+
+        public void Hide() => dispatcher.BeginInvoke(() => popup.Hide());
+    }
 }
