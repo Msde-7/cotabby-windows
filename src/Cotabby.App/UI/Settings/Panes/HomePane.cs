@@ -21,7 +21,7 @@ internal static class HomePane
         var context = r.Context;
         var shortcuts = otherPanes.FirstOrDefault(pane => pane.Title == "Shortcuts");
 
-        return new SettingsPane("Home", "", "Overview and status",
+        return new SettingsPane("Home", "\uE80F", "Overview and status",
             new SettingsCard(null,
                 Power(context)
                     .Tagged("enable disable on off toggle active status power cotabby is on"),
@@ -219,7 +219,7 @@ internal static class HomePane
     /// <summary>A collapsed list of every macro family. It is built the first time it is opened.</summary>
     private static StackPanel MacroReference()
     {
-        var chevron = Ui.Icon("", 10);
+        var chevron = Ui.Icon("\uE76C", 10);
         var header = new DockPanel
         {
             Background = Brushes.Transparent,
@@ -235,7 +235,7 @@ internal static class HomePane
             bool open = body.Visibility != Visibility.Visible;
             if (open && body.Children.Count == 0) FillMacroReference(body);
             body.Visibility = Ui.Shown(open);
-            chevron.Text = open ? "" : "";
+            chevron.Text = open ? "\uE70D" : "\uE76C";
         };
         return new StackPanel { Children = { header, body } };
     }
