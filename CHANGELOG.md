@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.7.0 — 2026-12-13
+
+Upstream sync with `Msde-7/cotabby-windows` (`ddce823`) plus the warm Pith-style
+Settings restyle (`feat/warm-settings-theme`) and a Win32 keyboard-hook fix.
+
+### Added
+
+- **Upstream `Msde-7/cotabby-windows` sync (133 commits):** code-built Settings
+  with search, status-first Home page, Pause controls (15 min / 1 hour / until
+  tomorrow), shortcut recorder, per-app shortcuts, inline emoji & macros,
+  automatic typo corrections, typing history (opt-in), screen/app/clipboard
+  context, live CPU/Memory/GPU performance graphs, hybrid model prompt
+  checkpoints, custom GGUF support, and optional OpenAI-compatible endpoint
+  support (defaults to Local model).
+- **Warm sidebar Settings restyle:** cream (light) and warm charcoal (dark)
+  palette with orange `#DD6528` accent, serif page titles, hairline row
+  dividers, Windows 11 caption tinting, slim themed dark-mode vertical
+  scrollbar, and greyed "Not yet in Cotabby" placeholders for planned features.
+
+### Fixed
+
+- Added missing `EntryPoint = "PostThreadMessageW"` on `NativeMethods.PostThreadMessage`
+  in `Cotabby.Win32`, fixing `EntryPointNotFoundException` in the keyboard hook
+  watchdog when reinstalling a dropped hook and preventing shutdown timeouts.
+
+### Verification
+
+- `Cotabby.Core.Tests`: 2,474 passed, 0 failed.
+- `Cotabby.Inference.Tests`: 401 passed, 0 failed, 4 skipped.
+- `Cotabby.App` Release build: 0 warnings, 0 errors; folder-based self-contained
+  `win-x64` ZIP verified with full `runtimes\win-x64` native layout.
+
 ## 0.6.0 — 2026-10-17
 
 TabType Phase 1 (from this fork's own `openspec/audit/` plan), ported onto the
