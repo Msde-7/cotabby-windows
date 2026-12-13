@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.7.1 — 2026-12-13
+
+Adds four ultra-small, pure-Transformer base models for fast local autocomplete
+with full KV-cache prefix reuse on CPUs and integrated GPUs.
+
+### Added
+
+- **Granite 4.0 350M** (`granite-4.0-350m`, `ibm-granite/granite-4.0-350m-base-GGUF`,
+  `granite-4.0-350m-base-Q6_K.gguf`, 279 MB, 4096 ctx).
+- **Qwen 2.5 0.5B** (`qwen-2.5-0.5b`, `mradermacher/Qwen2.5-0.5B-GGUF`,
+  `Qwen2.5-0.5B.Q4_K_M.gguf`, 379 MB, 4096 ctx).
+- **SmolLM2 360M** (`smollm2-360m`, `mradermacher/SmolLM2-360M-GGUF`,
+  `SmolLM2-360M.Q6_K.gguf`, 350 MB, 4096 ctx).
+- **SmolLM2 135M** (`smollm2-135m`, `mradermacher/SmolLM2-135M-GGUF`,
+  `SmolLM2-135M.Q8_0.gguf`, 138 MB, 4096 ctx).
+- Catalog metadata unit test verifying unique IDs, file names, Hugging Face
+  URLs, verified sizes, and context lengths.
+
+### Verification
+
+- `Cotabby.Core.Tests`: 2,474 passed, 0 failed.
+- `Cotabby.Inference.Tests`: 402 passed, 0 failed, 4 skipped.
+- `Cotabby.App` Release build: 0 warnings, 0 errors; verified HTTP 200 and exact
+  `Content-Length` on all four Hugging Face URLs.
+
 ## 0.7.0 — 2026-12-13
 
 Upstream sync with `Msde-7/cotabby-windows` (`ddce823`) plus the warm Pith-style

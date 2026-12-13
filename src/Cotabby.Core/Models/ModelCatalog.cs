@@ -67,6 +67,42 @@ public static class ModelCatalog
         },
         new CotabbyModel
         {
+            Id = "granite-4.0-350m",
+            DisplayName = "Granite 4.0 350M",
+            Subtitle = "Ultra-light IBM dense base, fast prefix reuse · 279 MB",
+            DownloadUrl = HfUrl("ibm-granite/granite-4.0-350m-base-GGUF", "granite-4.0-350m-base-Q6_K.gguf"),
+            ApproxSizeBytes = 292_803_456,
+            ContextLength = 4096,
+        },
+        new CotabbyModel
+        {
+            Id = "qwen-2.5-0.5b",
+            DisplayName = "Qwen 2.5 0.5B",
+            Subtitle = "Compact dense base, fast prefix reuse · 379 MB",
+            DownloadUrl = HfUrl("mradermacher/Qwen2.5-0.5B-GGUF", "Qwen2.5-0.5B.Q4_K_M.gguf"),
+            ApproxSizeBytes = 397_807_968,
+            ContextLength = 4096,
+        },
+        new CotabbyModel
+        {
+            Id = "smollm2-360m",
+            DisplayName = "SmolLM2 360M",
+            Subtitle = "Very small dense base, fast on CPU/iGPU · 350 MB",
+            DownloadUrl = HfUrl("mradermacher/SmolLM2-360M-GGUF", "SmolLM2-360M.Q6_K.gguf"),
+            ApproxSizeBytes = 367_358_464,
+            ContextLength = 4096,
+        },
+        new CotabbyModel
+        {
+            Id = "smollm2-135m",
+            DisplayName = "SmolLM2 135M",
+            Subtitle = "Tiniest dense base, instant on low-end PCs · 138 MB",
+            DownloadUrl = HfUrl("mradermacher/SmolLM2-135M-GGUF", "SmolLM2-135M.Q8_0.gguf"),
+            ApproxSizeBytes = 144_810_944,
+            ContextLength = 4096,
+        },
+        new CotabbyModel
+        {
             Id = "tabby-2-base",
             DisplayName = "Cotabby Base",
             Subtitle = "Higher-quality suggestions · 3.9 GB",

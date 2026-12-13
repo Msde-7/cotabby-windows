@@ -29,6 +29,25 @@ public sealed class ModelCatalogTests : IDisposable
     }
 
     [Fact]
+    public void BuiltInCatalog_HasUniqueIdsFileNamesAndValidMetadata()
+    {
+        Assert.Equal(ModelCatalog.All.Count, ModelCatalog.All.Select(m => m.Id).Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(ModelCatalog.All.Count, ModelCatalog.All.Select(m => m.FileName).Distinct(StringComparer.OrdinalIgnoreCase).Count());
+        foreach (var model in ModelCatalog.All)
+        {
+            Assert.False(model.IsCustom);
+            Assert.StartsWith("https://huggingface.co/", model.DownloadUrl, StringComparison.Ordinal);
+            Assert.EndsWith(".gguf", model.FileName, StringComparison.OrdinalIgnoreCase);
+            Assert.True(model.ApproxSizeBytes > 0);
+            Assert.True(model.ContextLength >= 2048);
+        }
+        Assert.NotNull(ModelCatalog.FindById("granite-4.0-350m"));
+        Assert.NotNull(ModelCatalog.FindById("qwen-2.5-0.5b"));
+        Assert.NotNull(ModelCatalog.FindById("smollm2-360m"));
+        Assert.NotNull(ModelCatalog.FindById("smollm2-135m"));
+    }
+
+    [Fact]
     public void FindById_ForgetsACustomModelThatWasRemoved()
     {
         _models.Write("gone.gguf");

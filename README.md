@@ -77,12 +77,16 @@ Pick the engine in Settings, under Engine & Model.
 - **Local model.** A small model you download once and run on your PC through [llama.cpp](https://github.com/ggerganov/llama.cpp). It uses your GPU through Vulkan when there is one, and falls back to the CPU when the GPU cannot hold the model.
 - **OpenAI-compatible.** A completion or chat endpoint you set up, such as a local Ollama server, another machine on your network, or a public HTTPS service. The API key is stored encrypted for your Windows account.
 
-| Model        | Size    | Good for                                   |
-| ------------ | ------- | ------------------------------------------ |
-| Cotabby Nano | ~0.6 GB | Older or low-memory PCs, and the fastest   |
-| Cotabby Mini | ~1.3 GB | A solid everyday balance, and the default  |
-| Cotabby Base | ~3.9 GB | Higher-quality suggestions                 |
-| Cotabby Pro  | ~5.3 GB | The best quality, with 16 GB of memory     |
+| Model            | Size    | Good for                                                 |
+| ---------------- | ------- | -------------------------------------------------------- |
+| SmolLM2 135M     | ~138 MB | Tiniest dense base, instant on low-end CPUs and iGPUs    |
+| Granite 4.0 350M | ~279 MB | Ultra-light IBM dense base with full KV prefix reuse     |
+| SmolLM2 360M     | ~350 MB | Very small dense base, fast on CPU and integrated GPUs   |
+| Qwen 2.5 0.5B    | ~379 MB | Compact dense base with strong quality and prefix reuse  |
+| Cotabby Nano     | ~0.6 GB | Older or low-memory PCs                                  |
+| Cotabby Mini     | ~1.3 GB | A solid everyday balance, and the default                |
+| Cotabby Base     | ~3.9 GB | Higher-quality suggestions                               |
+| Cotabby Pro      | ~5.3 GB | The best quality, with 16 GB of memory                   |
 
 Cotabby can also switch between two local models depending on whether the PC is plugged in.
 
@@ -93,12 +97,16 @@ Cotabby can also switch between two local models depending on whether the PC is 
 
 The local engine runs GGUF *base* models. Rather than prompting an instruction-tuned chat model, Cotabby treats the model as a plain text continuer and conditions it on your name, your languages and the context around the cursor. These are the same files the macOS app uses.
 
-| Model          | File                             | Source |
-| -------------- | -------------------------------- | ------ |
-| `tabby-2-nano` | `Qwen3.5-0.8B-Base.i1-Q6_K.gguf` | [Hugging Face](https://huggingface.co/mradermacher/Qwen3.5-0.8B-Base-i1-GGUF) |
-| `tabby-2-mini` | `Qwen3.5-2B-Base.i1-Q4_K_M.gguf` | [Hugging Face](https://huggingface.co/mradermacher/Qwen3.5-2B-Base-i1-GGUF) |
-| `tabby-2-base` | `gemma-4-E2B.i1-Q6_K.gguf`       | [Hugging Face](https://huggingface.co/mradermacher/gemma-4-E2B-i1-GGUF) |
-| `tabby-2-pro`  | `gemma-4-E4B.i1-Q4_K_M.gguf`     | [Hugging Face](https://huggingface.co/mradermacher/gemma-4-E4B-i1-GGUF) |
+| Model              | File                               | Source |
+| ------------------ | ---------------------------------- | ------ |
+| `smollm2-135m`     | `SmolLM2-135M.Q8_0.gguf`           | [Hugging Face](https://huggingface.co/mradermacher/SmolLM2-135M-GGUF) |
+| `granite-4.0-350m` | `granite-4.0-350m-base-Q6_K.gguf`  | [Hugging Face](https://huggingface.co/ibm-granite/granite-4.0-350m-base-GGUF) |
+| `smollm2-360m`     | `SmolLM2-360M.Q6_K.gguf`           | [Hugging Face](https://huggingface.co/mradermacher/SmolLM2-360M-GGUF) |
+| `qwen-2.5-0.5b`    | `Qwen2.5-0.5B.Q4_K_M.gguf`         | [Hugging Face](https://huggingface.co/mradermacher/Qwen2.5-0.5B-GGUF) |
+| `tabby-2-nano`     | `Qwen3.5-0.8B-Base.i1-Q6_K.gguf`   | [Hugging Face](https://huggingface.co/mradermacher/Qwen3.5-0.8B-Base-i1-GGUF) |
+| `tabby-2-mini`     | `Qwen3.5-2B-Base.i1-Q4_K_M.gguf`   | [Hugging Face](https://huggingface.co/mradermacher/Qwen3.5-2B-Base-i1-GGUF) |
+| `tabby-2-base`     | `gemma-4-E2B.i1-Q6_K.gguf`         | [Hugging Face](https://huggingface.co/mradermacher/gemma-4-E2B-i1-GGUF) |
+| `tabby-2-pro`      | `gemma-4-E4B.i1-Q4_K_M.gguf`       | [Hugging Face](https://huggingface.co/mradermacher/gemma-4-E4B-i1-GGUF) |
 
 Between keystrokes the model keeps the start of the prompt it has already read, so each new letter only costs the few tokens that changed. The Qwen models mix attention with a recurrent memory that cannot simply be rewound, so for them Cotabby saves a small checkpoint near the end of the prompt and restores it, the way upstream does. In a long document the prompt window moves in larger steps rather than one character at a time, which keeps that saved work useful as you type.
 
