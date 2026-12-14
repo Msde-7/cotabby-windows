@@ -30,11 +30,6 @@ public partial class GhostOverlayWindow : Window, IOverlayPresenter
     private const double MinimumWrapWidthDip = 120;
 
     private static readonly Thickness CardPadding = new(10, 6, 10, 6);
-    private static readonly Color CorrectionColor = Color.FromRgb(0x22, 0xC5, 0x5E);
-    private static readonly Color CardTextColor = Color.FromRgb(0xE8, 0xE8, 0xE8);
-    private static readonly Brush CardFill = Frozen(Color.FromArgb(0xF2, 0x1E, 0x1E, 0x1E));
-    private static readonly Brush CardStroke = Frozen(Color.FromRgb(0x4D, 0x4D, 0x4D));
-
     /// <summary>Office hosts, whose document fonts may come from the per-user cloud font cache.</summary>
     private static readonly HashSet<string> OfficeProcesses = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -135,7 +130,7 @@ public partial class GhostOverlayWindow : Window, IOverlayPresenter
         Visibility = Visibility.Visible;
         if (SuggestionFadeInPolicy.ShouldFadeIn(_fadeInEnabled, wasVisible, !SystemParameters.ClientAreaAnimation))
         {
-            GhostRow.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, _fadeIn));
+            Card.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, _fadeIn));
         }
     }
 
@@ -268,22 +263,24 @@ public partial class GhostOverlayWindow : Window, IOverlayPresenter
     {
         bool dark = SystemTheme.IsDark;
         bool card = _style != OverlayStyle.Inline;
-        Card.Background = card ? CardFill : Brushes.Transparent;
-        Card.BorderBrush = card ? CardStroke : Brushes.Transparent;
+        Card.Background = card ? Frozen(dark ? Color.FromRgb(34, 36, 41) : Colors.White) : Brushes.Transparent;
+        Card.BorderBrush = card ? Frozen(dark ? Color.FromRgb(76, 79, 87) : Color.FromRgb(201, 206, 215)) : Brushes.Transparent;
         Card.Padding = card ? CardPadding : default;
+        GhostText.TextWrapping = card ? TextWrapping.Wrap : TextWrapping.NoWrap;
+        if (!card) GhostText.MaxWidth = double.PositiveInfinity;
 
         var text = _style switch
         {
-            OverlayStyle.Correction => CorrectionColor,
-            OverlayStyle.Popup => CardTextColor,
+            OverlayStyle.Correction => dark ? Color.FromRgb(112, 226, 168) : Color.FromRgb(0, 112, 72),
+            OverlayStyle.Popup => dark ? Color.FromRgb(245, 246, 248) : Color.FromRgb(29, 34, 43),
             _ => _userColor ?? (dark ? Color.FromRgb(0xA6, 0xA6, 0xA6) : Color.FromRgb(0x73, 0x73, 0x73)),
         };
         byte alpha = card ? (byte)0xFF : (byte)Math.Round(_opacity * 0xCC);
         GhostText.Foreground = new SolidColorBrush(Color.FromArgb(alpha, text.R, text.G, text.B));
 
-        TabKeycap.Background = Brush(dark ? 0x2E : 0xF2);
-        TabKeycap.BorderBrush = Brush(dark ? 0x4D : 0xCC);
-        TabKeycapLabel.Foreground = Brush(dark ? 0xA6 : 0x73);
+        TabKeycap.Background = Brush(dark ? 0x35 : 0xF4);
+        TabKeycap.BorderBrush = Brush(dark ? 0x55 : 0xD8);
+        TabKeycapLabel.Foreground = Brush(dark ? 0xD4 : 0x55);
 
         static SolidColorBrush Brush(int gray) => new(Color.FromRgb((byte)gray, (byte)gray, (byte)gray));
     }
@@ -344,6 +341,9 @@ public partial class GhostOverlayWindow : Window, IOverlayPresenter
     private void RenderCard(string text, ScreenRect area)
     {
         double scale = _anchorScale;
+        double chrome = CardPadding.Left + CardPadding.Right + Card.BorderThickness.Left + Card.BorderThickness.Right;
+        double available = (area.Width - 4) / scale - chrome - KeycapWidthDip();
+        GhostText.MaxWidth = Math.Clamp(available, 1, 30 * GhostText.FontSize);
         SetRows([GhostCardPlacement.CardText(text)]);
         TabKeycap.Visibility = TabKeycapLabel.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         UpdateLayout();
@@ -354,7 +354,7 @@ public partial class GhostOverlayWindow : Window, IOverlayPresenter
         double inset = (CardPadding.Left + Card.BorderThickness.Left) * scale;
         Place(
             GhostCardPlacement.Left(_anchor, fieldRect, width, inset, _rightToLeft),
-            GhostCardPlacement.Top(_anchor, fieldRect, CardGapPx),
+            GhostCardPlacement.Top(_anchor, fieldRect, CardGapPx * scale),
             width, height, area);
     }
 

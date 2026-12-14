@@ -25,15 +25,15 @@
                    TextWrapping="NoWrap"
                    VerticalAlignment="Center" />
         <Border x:Name="TabKeycap"
-                Margin="6,0,0,0"
-                Padding="5,2"
-                CornerRadius="6"
+                Margin="10,0,0,0"
+                Padding="6,1"
+                CornerRadius="4"
                 BorderThickness="1"
                 VerticalAlignment="Center">
             <TextBlock x:Name="TabKeycapLabel"
                        FontFamily="Segoe UI"
-                       FontSize="10"
-                       FontWeight="Medium" />
+                       FontSize="11"
+                       FontWeight="SemiBold" />
         </Border>
     </StackPanel>
     </Border>
