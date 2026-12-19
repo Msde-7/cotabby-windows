@@ -37,6 +37,9 @@ typo engine, wired into Cotabby's existing correction advisor and coordinator.
 - Core suite on Linux: 2,508 passed, 4 pre-existing locale-dependent macro test failures.
 - Memory after loading both languages is ~103 MB managed heap (above the ~40 MB future target);
   tracked as follow-up.
+- The locally built release ZIP verifies that correction resources, `NOTICE.md`, third-party
+  notices and the license are present in the extracted archive; the release workflow still needs
+  the corresponding required-file update (the current token lacks GitHub `workflow` scope).
 
 
 ## 0.7.1 — 2026-12-13

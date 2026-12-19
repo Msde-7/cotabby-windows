@@ -121,6 +121,6 @@ All new tests run on Linux with .NET SDK 9.0.321:
   `ForegroundTarget` verification, coordinator fake-layout-service tests.
 - Phase 3: ContextGRU resolver port (`ContextTypoResolver`), missing-space/space-shift/pre-typo
   variants, multi-word back-correction, mid-word/idle switching behind flags.
-- Phase 4: persistent correction counters, tray/dashboard stats, release ZIP NOTICE/docs.
+- Phase 4: persistent correction counters, tray/dashboard stats. The release workflow still needs the copy/required-file update for the correction notes, third-party notices, license, and `Resources/Correction`; that workflow edit could not be pushed with the current GitHub token (missing `workflow` scope), so the locally built release ZIP adds those files during packaging.
 - Windows manual verification matrix (layout read/switch with US+Hebrew installed, real apps,
   terminals, IMEs, secured fields) has not been run in this environment.
