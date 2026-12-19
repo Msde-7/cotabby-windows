@@ -1,126 +1,157 @@
-# Retype neural correction — Phase 0 and Phase 1 implementation notes
+# Retype neural correction: Phase 0 and Phase 1
 
-Branch: `feat/retype-neural-correction` · Base: `main` @ `c380fcf` · Reference: `pupontech/retype` @ `5f7fb01f5a3bfd71617de9431a0086f942007765` · wordfreq 3.1.1
+Branch `feat/retype-neural-correction`, based on `main` at `c380fcf`. The reference is
+`pupontech/retype` at commit `5f7fb01f5a3bfd71617de9431a0086f942007765`, with wordfreq 3.1.1.
 
-This document records what was implemented from
-[`retype-neural-correction-architecture.md`](retype-neural-correction-architecture.md) in
-Phases 0 and 1, the decisions taken on the open questions, and what remains for Phases 2–4.
+This note records what was built from
+[`retype-neural-correction-architecture.md`](retype-neural-correction-architecture.md), the
+choices made on the open questions in section 10, and what is left for Phases 2 to 4.
 
-## Shipped
+## Phase 0: foundations
 
-### Phase 0 — Foundations
+The converter lives in `tools/retype-export/`. `cbin.py` defines the CBin container and
+`export_models.py` writes the `en/` and `he/` resources under
+`src/Cotabby.Core/Resources/Correction/`. Each language gets `char_lm.cbin`,
+`typo_mlp.cbin`, `ctx_lm.cbin` (int8 weights and row scales, dequantized when loaded), and
+`wordfreq.cbin.gz`. The last file holds the skip-bigram vocabulary with unrounded Zipf
+scores, the rounded wordfreq Zipf table with the modern English supplement already merged in,
+and the prefix and common-prefix sets.
 
-- **Dev-only exporter** (`tools/retype-export/`):
-  - `cbin.py` writer and `export_models.py` produce `en/` and `he/` resources under
-    `src/Cotabby.Core/Resources/Correction/`: `char_lm.cbin`, `typo_mlp.cbin`, `ctx_lm.cbin`
-    (int8 weights + row scales, dequantized on load), and `wordfreq.cbin.gz` (skip-bigram index
-    vocabulary with unrounded Zipf scores, rounded wordfreq Zipf table with the modern English
-    supplement folded in, and prefix/common-prefix sets).
-  - `manifest.json` pins `schemaVersion`, format, retype commit, wordfreq version, byte sizes
-    and SHA-256 for every generated file; `NOTICE.md` carries the retype MIT license and
-    wordfreq Apache-2.0/CC-BY-SA-4.0 attribution.
-  - `export_fixtures.py` generated golden vectors and decision fixtures under
-    `tests/Cotabby.Core.Tests/Correction/Fixtures/`.
-- **CBin reader** (`Correction/Models/CBinReader.cs`): magic/version/section table, explicit
-  dtype and dims validation, string tables, transparent gzip decoding.
-- **Pure C# model runtime** (`Correction/Models/`):
-  - `CharacterGruModel` (CharGRU with bounded caches, `MeanLogProb` / `PrefixMeanLogProb`),
-    `TypoMlpModel` (32→64→32→1 GELU MLP + threshold), `BpeTokenizer`, and
-    `ContextGruLanguageModel` (BPE + 2-layer int8 GRU + LayerNorm + tied output head).
-  - `LinearAlgebra` (SIMD `Vector<float>` dot/MatVec with float32 accumulation).
-  - `CorrectionModelSet` lazy per-language background loader with cold-safe `IsReady`;
-    the ContextGRU model loads lazily on first use.
-- **Keyboard event enrichment** (`Input/KeyboardEvent.cs`, `Win32/Input/KeyboardHook.cs`):
-  `ScanCode`, `IsExtended`, and `TimestampTicks` (`Stopwatch.GetTimestamp()` in the hook
-  callback), with defaults keeping existing callers/tests compiling. (The hook already
-  delivers key-up events.)
-- **Layout contract and Win32 implementation**:
-  - `Input/IKeyboardLayoutService.cs`, `Correction/Data/LayoutCodes.cs` (HKL primary language
-    ID → `us`/`il`), and `Correction/Data/PhysicalKeymap.cs` (set-1 scan code + Shift → char
-    for US and Israeli Hebrew, rendering and reverse mapping).
-  - `Win32/Input/WindowsKeyboardLayoutService.cs` using `GetKeyboardLayoutList`,
-    `GetKeyboardLayout`, `GetForegroundWindow`/`GetWindowThreadProcessId`, and
-    `PostMessageW(WM_INPUTLANGCHANGEREQUEST)` with poll + settle + timeout, matching retype's
-    `platform_win.py`. Interop declarations added to `NativeMethods.cs`.
-- **Golden-vector tests** (`tests/Cotabby.Core.Tests/Correction/ModelGoldenTests.cs`):
-  CharGRU mean/prefix, BPE IDs, ContextGRU candidate log-probs, TypoMLP logit/probability,
-  resource manifest checksums, lazy model-set loading, corrupt-file rejection.
-- **Benchmark harness** (`tools/Cotabby.Tools.CorrectionBench`), added to the solution.
+`manifest.json` records the schema version, format, retype commit, wordfreq version, byte
+size, and SHA-256 for every generated file. `NOTICE.md` holds the retype MIT license and the
+wordfreq Apache-2.0 and CC-BY-SA-4.0 attribution. `export_fixtures.py` produced the golden
+vectors and decision fixtures under `tests/Cotabby.Core.Tests/Correction/Fixtures/`.
 
-### Phase 1 — Neural typos (English and Hebrew)
+On the C# side, `Correction/Models/CBinReader.cs` reads the container, checks magic, version,
+section types and shapes, reads string tables, and decompresses gzip files when the input
+starts with the gzip header.
 
-- **Engine ports** (`Correction/Engine/`):
-  - `KeyboardAligner` — exact weighted Damerau-Levenshtein DP with physical key distances,
-    hand-aware swap costs, Hebrew final-form substitutions, and 3-char cyclic rollover.
-  - `FrequencyLexicon` + `SkipBigramIndex` — exported vocabulary, length-bucketed skip-bigram
-    retrieval with exact DL=1/rot3 recall, same candidate reservation/backfill as retype.
-  - `TypoFeatureExtractor` + `TypoEngine` — 32 features, missing-space/morphology guards,
-    US/UK spelling-twin guard, `Predict` and zero-FP gated `Suggest` (threshold, Zipf delta,
-    DL restrictions, far-edit guard, proper-prefix/other-layout guards).
-  - `WordDecision` + `WordDecisionEngine` — immutable `Keep` / `TypoFix` / `SwitchLayout` /
-    `BackCorrect` decisions with retype's casing, script, punctuation, elongation, dotted
-    token, proper-prefix and other-layout guards; outer punctuation is preserved in `ToText`.
-- **Advisor integration**:
-  - `ICorrectionAdvisor` / `CorrectionAdvice` / `CorrectionDecision` / `CorrectionSettings`
-    in `Correction/`; `CorrectionAdvisor` composes the retype engine with the existing
-    SymSpell `TypoCorrectionAdvisor` (which also implements the interface).
-  - One authority per language: for English/Hebrew, when neural corrections are enabled and
-    that layout's engine is ready, retype's decision is final — a `Keep` returns `Proceed`
-    instead of letting SymSpell disagree. Other languages, neural corrections turned off, or
-    models loading/failed use SymSpell as before.
-  - `SuggestionCoordinator.HandleTypoAsync` generalized to `HandleCorrectionAsync`; the
-    existing overlay offer/accept and automatic-fix paths are reused unchanged.
-  - Settings: `AppSettings.NeuralCorrections` (default **true**) plus
-    `AutomaticLayoutSwitching` / `OfferLayoutSwitches` (default true, not yet consumed by a
-    Phase 2 engine); `WritingPane` gained a "Neural Typo Corrections" toggle; `AppHost`
-    wires `RetypeCorrectionEngine` (background start) + `CorrectionAdvisor`.
+The model runtime is in `Correction/Models/`:
 
-## Decisions on the open questions (§10)
+- `CharacterGruModel` implements the character GRU with `MeanLogProb` and
+  `PrefixMeanLogProb`, backed by bounded caches.
+- `TypoMlpModel` implements the 32 to 64 to 32 to 1 GELU network and its threshold.
+- `BpeTokenizer` ports the Metaspace BPE encoder.
+- `ContextGruLanguageModel` implements the BPE tokenizer, two-layer int8 GRU, LayerNorm, and
+  tied output head.
+- `LinearAlgebra` holds the float32 vector and matrix helpers.
+- `CorrectionModelSet` loads each language on a background task and reports `IsReady` only
+  once that layout is usable. The context model itself loads on first access.
 
-1. **Default-on for neural typos** with an opt-out setting and SymSpell fallback while the
-   models load or if they fail; conservative because retype's calibration is strictly
-   zero-false-positive by design. The toggle lets a user turn it off per machine.
-2. **Layout switching defaults** are recorded in settings as `true` per the architecture
-   sketch, but no Phase 2 engine is wired yet, so nothing switches layouts in this branch.
-   Terminal exclusion and default-on validation remain open for Phase 2.
-3. **SymSpell remains the fallback** for English/Hebrew when neural corrections are disabled
-   or the retype resources are not ready or failed to load.
-4. Correction counters/tray stats are Phase 4.
+`KeyboardEvent` now carries `ScanCode`, `IsExtended`, and `TimestampTicks`, with defaults so
+existing callers still compile. `KeyboardHook` fills them in the hook callback; the timestamp
+comes from `Stopwatch.GetTimestamp()`.
+
+Layout reading and switching start with `Input/IKeyboardLayoutService.cs`. `LayoutCodes`
+maps the Windows HKL primary language ID to `us` or `il`, and `PhysicalKeymap` maps set-1
+scan codes plus Shift to characters for US and Israeli Hebrew. `WindowsKeyboardLayoutService`
+uses `GetKeyboardLayoutList`, `GetKeyboardLayout`, `GetForegroundWindow`,
+`GetWindowThreadProcessId`, and `PostMessageW` with `WM_INPUTLANGCHANGEREQUEST`, then polls
+for the active layout with a settle delay and timeout. The interop entries are in
+`NativeMethods.cs`.
+
+`tests/Cotabby.Core.Tests/Correction/ModelGoldenTests.cs` checks CharGRU mean and prefix
+scores, BPE token IDs, ContextGRU candidate log-probabilities, and TypoMLP logits and
+probabilities against the Python output. It also verifies the resource manifest checksums,
+the lazy model set, and rejection of corrupt files. The benchmark is the console project
+`tools/Cotabby.Tools.CorrectionBench`, added to `Cotabby.sln`.
+
+## Phase 1: neural typos in English and Hebrew
+
+The engine ports live in `Correction/Engine/`:
+
+- `KeyboardAligner` ports the weighted Damerau-Levenshtein DP, including physical key
+  distances, hand-aware transposition costs, Hebrew final-form substitutions, and
+  three-character rollover.
+- `FrequencyLexicon` and `SkipBigramIndex` load the exported vocabulary and run the
+  length-bucketed skip-bigram lookup with exact DL=1 and rollover recall, the same candidate
+  reservation, and the same backfill order as retype.
+- `TypoFeatureExtractor` and `TypoEngine` build the 32 features, apply the missing-space and
+  morphology guards and the US/UK spelling-twin guard, and expose `Predict` and the
+  zero-false-positive `Suggest` gate (threshold, Zipf delta, edit limits, far-edit guard,
+  proper-prefix and other-layout checks).
+- `WordDecision` and `WordDecisionEngine` return immutable `Keep`, `TypoFix`, `SwitchLayout`,
+  or `BackCorrect` decisions. The engine applies retype's casing, script, punctuation,
+  elongation, dotted-token, proper-prefix, and other-layout guards, and keeps outer
+  punctuation in `ToText`.
+
+`Correction/` now has `ICorrectionAdvisor`, `CorrectionAdvice`, `CorrectionDecision`, and
+`CorrectionSettings`. `CorrectionAdvisor` combines the retype engine with the existing
+SymSpell `TypoCorrectionAdvisor`, which also implements the advisor interface.
+
+Once the retype engine for a language is ready and neural corrections are enabled, its
+decision is final for English and Hebrew. A `Keep` becomes `Proceed`; SymSpell does not get a
+second vote on the same word. Other languages, the case where neural corrections are off, and
+the period while models load or after a load failure all go through SymSpell as before.
+
+`SuggestionCoordinator.HandleTypoAsync` is now `HandleCorrectionAsync`. The existing overlay
+offer, accept key, and automatic-fix paths are reused without changes.
+
+`AppSettings` gains `NeuralCorrections` (default true), plus `AutomaticLayoutSwitching` and
+`OfferLayoutSwitches` (both default true but not consumed until Phase 2 exists).
+`WritingPane` has a "Neural Typo Corrections" toggle. `AppHost` creates and starts
+`RetypeCorrectionEngine` in the background and passes a `CorrectionAdvisor` to the
+coordinator.
+
+## Choices on the open questions
+
+1. Neural typos are on by default, with a setting to turn them off. SymSpell remains the
+   fallback while the model resources load, when they are disabled, or when loading fails.
+2. `AutomaticLayoutSwitching` and `OfferLayoutSwitches` are stored in settings with the
+   default from the architecture sketch, but no code reads them yet. Nothing switches layouts
+   in this branch. Terminal exclusion and the default-on rollout for layout switching are
+   still open for Phase 2.
+3. SymSpell stays as the fallback for English and Hebrew when the retype resources are not
+   available.
+4. Correction counters and tray statistics are still Phase 4 work.
 
 ## Verification
 
-All new tests run on Linux with .NET SDK 9.0.321:
+Core tests ran on Linux with .NET SDK 9.0.321. The Release run passed 2,508 tests and failed
+4. Those 4 failures are the existing `DateMacroEvaluatorTests` and
+`MacroReferenceCatalogTests` locale checks (`"12:00 PM"` against a narrow no-break space
+before PM), and they fail the same way on the untouched baseline. The new tests cover 7
+golden-vector cases, 9 engine parity cases, 11 advisor cases, 7 layout and keyboard-event
+cases, and 4 coordinator neural-correction cases.
 
-- `Cotabby.Core.Tests` (Release): **2,508 passed, 4 failed**, where the 4 failures are the
-  pre-existing `DateMacroEvaluatorTests` / `MacroReferenceCatalogTests` locale failures on this
-  Linux machine (`"12:00 PM"` vs narrow no-break space before PM), identical to the baseline
-  before this branch. All 7 golden-vector tests, 9 engine parity tests, 11 advisor tests, 7
-  layout/keyboard-event tests, and 4 coordinator neural-correction tests pass.
-- Parity fixtures imported from retype cover: 90+ CharGRU vectors, 18 BPE cases, 33 ContextGRU
-  cases, 78 TypoMLP vectors (real + synthetic), 48+ aligner vectors, 50 skip-bigram queries,
-  145 typo-engine cases (27 fixes / 118 abstentions), 75 decision-corpus cases, and zero-FP
-  sweeps over 1,362 safe words (English/Hebrew top & rare words, foreign words, identifiers).
-- `Cotabby.Win32` and `Cotabby.App` compile with `-p:EnableWindowsTargeting=true`:
-  0 warnings, 0 errors (WPF UI is not runnable on Linux).
-- Benchmark (`dotnet run --project tools/Cotabby.Tools.CorrectionBench -c Release`, Linux):
-  - Cold model + both skip-bigram index builds: ~0.74–1.1 s (background).
-  - CharGRU `mean_log_prob`: en 0.41 ms, he 0.17 ms (budget ≤ 0.5 ms).
-  - Typo gate decision (full `WordDecisionEngine`): en 2.39 ms, he 0.71 ms
-    (budget ≤ 4 ms; total typical ≤ 5 ms).
-  - ContextGRU 5-candidate pass: 3.38 ms (budget ≤ 5 ms).
-  - Memory after GC: ~103 MB managed heap / ~289 MB working set for both languages loaded.
-    This is above the architecture's ~40 MB risk-mitigation target (the two wordfreq maps and
-    both skip-bigram indexes dominate); shrinking the lexicon/index representation is a
-    tracked follow-up, not a correctness issue.
+The parity fixtures from retype cover 90+ CharGRU vectors, 18 BPE cases, 33 ContextGRU cases,
+78 TypoMLP vectors (real and synthetic), 48+ aligner vectors, 50 skip-bigram queries, 145
+typo-engine cases (27 fixes and 118 abstentions), 75 decision-corpus cases, and zero-FP
+sweeps over 1,362 safe words from English and Hebrew top and rare lists, foreign-language
+words, and code identifiers.
 
-## Not yet implemented (Phases 2–4)
+`Cotabby.Win32` and `Cotabby.App` compile with `-p:EnableWindowsTargeting=true` with 0
+warnings and 0 errors. The WPF interface itself cannot run on Linux.
 
-- Phase 2: `CorrectionInputTracker` / word buffer / completed-word chain, `LayoutSwitchEngine`
-  (whole-word `us` ↔ `il` detection with retype guards), coordinator `SwitchTo` +
-  `ReplaceAsync` apply flow and overlay card, installed-layout hint and settings rows,
-  `ForegroundTarget` verification, coordinator fake-layout-service tests.
-- Phase 3: ContextGRU resolver port (`ContextTypoResolver`), missing-space/space-shift/pre-typo
-  variants, multi-word back-correction, mid-word/idle switching behind flags.
-- Phase 4: persistent correction counters, tray/dashboard stats. The release workflow still needs the copy/required-file update for the correction notes, third-party notices, license, and `Resources/Correction`; that workflow edit could not be pushed with the current GitHub token (missing `workflow` scope), so the locally built release ZIP adds those files during packaging.
-- Windows manual verification matrix (layout read/switch with US+Hebrew installed, real apps,
-  terminals, IMEs, secured fields) has not been run in this environment.
+Benchmark results from `dotnet run --project tools/Cotabby.Tools.CorrectionBench -c Release`
+on Linux:
+
+- Cold model and both skip-bigram index builds: about 0.7 to 1.1 seconds, on a background
+  task.
+- CharGRU `mean_log_prob`: 0.41 to 0.52 ms in English, 0.15 to 0.17 ms in Hebrew (budget
+  0.5 ms or less; the English figure is close to the budget and varies with machine load).
+- Typo gate decision through `WordDecisionEngine`: 2.1 to 2.7 ms in English, 0.5 to 0.7 ms
+  in Hebrew (budget 4 ms or less; typical total 5 ms or less).
+- ContextGRU pass with 5 candidates: about 3.1 to 3.4 ms (budget 5 ms or less).
+- Memory after GC: about 103 MB managed heap and 282 to 289 MB working set with both
+  languages loaded. This is above the 40 MB target in the architecture's risk table. The two
+  wordfreq maps and both skip-bigram indexes take most of it, and shrinking them is a
+  follow-up rather than a correctness issue.
+
+## Work left for Phases 2 to 4
+
+- Phase 2: `CorrectionInputTracker`, word buffer, and completed-word chain; the
+  `LayoutSwitchEngine` for whole-word `us` to `il` and `il` to `us` detection with retype's
+  guards; coordinator `SwitchTo` plus `ReplaceAsync` apply flow and overlay card; the
+  installed-layout hint and settings rows; `ForegroundTarget` checks; coordinator tests with
+  a fake layout service.
+- Phase 3: the `ContextTypoResolver` port, missing-space/space-shift/pre-typo variants,
+  multi-word back-correction, and mid-word or idle switching behind flags.
+- Phase 4: persistent correction counters and tray or dashboard stats. The release workflow
+  still needs the copy and required-file update for the correction notes, third-party
+  notices, license, and `Resources/Correction`. That workflow edit could not be pushed with
+  the current GitHub token because it lacks `workflow` scope, so the locally built release ZIP
+  adds those files during packaging.
+- The Windows manual matrix has not been run here: layout read and switch with US and Hebrew
+  installed, Notepad, browsers, Electron, Word, VS Code, terminals, Alt+Shift switching, fast
+  typing, password fields, and CJK IMEs.
