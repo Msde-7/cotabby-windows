@@ -1,6 +1,6 @@
 # Retype neural correction engine inside Cotabby — architecture and delivery plan
 
-Status: proposed architecture (no code yet) · Target: `pupontech/cotabby-windows` (.NET 9 / WPF, `net9.0` Core) · Source: `pupontech/retype` @ `5f7fb01` (MIT).
+Status: Phase 0 and Phase 1 implemented on `feat/retype-neural-correction` (see [implementation notes](retype-neural-correction-phase-0-1.md)); Phases 2–4 pending · Target: `pupontech/cotabby-windows` (.NET 9 / WPF, `net9.0` Core) · Source: `pupontech/retype` @ `5f7fb01` (MIT).
 
 ## 1. Goal
 

@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using Cotabby.Core.Correction;
 using Cotabby.Core.Emoji;
 using Cotabby.Core.History;
 using Cotabby.Core.Input;
@@ -73,6 +74,9 @@ public sealed class AppSettings
     public bool OfferTypoCorrections { get; set; } = true;
     public bool AutoFixTypos { get; set; }
     public List<string> SpellingDictionaries { get; set; } = [.. SpellingDictionaryCatalog.DefaultEnabledCodes];
+    public bool NeuralCorrections { get; set; } = true;
+    public bool AutomaticLayoutSwitching { get; set; } = true;
+    public bool OfferLayoutSwitches { get; set; } = true;
 
     // Context
     public bool ClipboardContext { get; set; }
@@ -172,6 +176,12 @@ public sealed class AppSettings
             SuppressCompletionsOnTypo && OfferTypoCorrections,
             SuppressCompletionsOnTypo && OfferTypoCorrections && AutoFixTypos),
         SpellingDictionaries = SpellingDictionaryCatalog.Normalize(SpellingDictionaries),
+        Corrections = new CorrectionSettings
+        {
+            NeuralCorrections = NeuralCorrections,
+            AutomaticLayoutSwitching = AutomaticLayoutSwitching,
+            OfferLayoutSwitches = OfferLayoutSwitches,
+        },
         UserName = UserName,
         ExtendedContext = ExtendedContext,
         ClipboardContext = ClipboardContext,

@@ -1,0 +1,14 @@
+{
+  "retypeCommit": "5f7fb01f5a3bfd71617de9431a0086f942007765",
+  "files": [
+    "aligner_vectors.json",
+    "bpe_vectors.json",
+    "char_gru_vectors.json",
+    "context_gru_vectors.json",
+    "decision_vectors.json",
+    "skip_bigram_vectors.json",
+    "typo_engine_vectors.json",
+    "typo_mlp_vectors.json",
+    "zero_fp_words.json"
+  ]
+}

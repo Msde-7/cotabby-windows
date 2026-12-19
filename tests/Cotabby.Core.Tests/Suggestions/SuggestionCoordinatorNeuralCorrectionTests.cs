@@ -1,0 +1,69 @@
+using Cotabby.Core.Correction;
+using Cotabby.Core.Spelling;
+using Cotabby.Core.Suggestions;
+using Cotabby.Core.Tests.Correction;
+using Cotabby.Core.Tests.Spelling;
+
+namespace Cotabby.Core.Tests.Suggestions;
+
+public sealed class SuggestionCoordinatorNeuralCorrectionTests : CoordinatorHarness, IClassFixture<CorrectionEngineFixture>
+{
+    private static TypoCorrectionAdvisor SymSpell()
+    {
+        var corrector = TestCorrector.Loaded(
+            (SpellingDictionaryLanguage.English, "the 1000\nhello 900\nworld 800\nagain 700\n"));
+        return new TypoCorrectionAdvisor(corrector, new SpellingLanguageResolver());
+    }
+
+    public SuggestionCoordinatorNeuralCorrectionTests(CorrectionEngineFixture fixture)
+        : base(SymSpell(), corrections: new CorrectionAdvisor(SymSpell(), fixture.Engine, new SpellingLanguageResolver()))
+    {
+    }
+
+    [Fact]
+    public async Task NeuralTypo_IsOfferedAndAcceptedAsOneReplacement()
+    {
+        Type("usbortiidnate ");
+        await Shown("subordinate");
+        Assert.True(Overlay.ShowsCorrection);
+        Assert.True(Hook.Press(Keys.Tab()));
+        await Eventually(() => Focus.Current!.Text == "subordinate ", "the neural typo is replaced");
+    }
+
+    [Fact]
+    public async Task NeuralTypo_IsFixedAutomaticallyAfterASpace()
+    {
+        Coordinator.Settings = SuggestionSettings.Default with
+        {
+            Typos = new TypoGateSettings(true, true, true),
+        };
+        Type("usbortiidnate ");
+        await Eventually(() => Focus.Current!.Text == "subordinate ", "the neural typo is fixed in place");
+        await Settled();
+        Assert.Equal("subordinate ", Focus.Current!.Text);
+    }
+
+    [Fact]
+    public async Task NeuralHebrewTypo_IsFixedAutomaticallyWhenHebrewEnabled()
+    {
+        Coordinator.Settings = SuggestionSettings.Default with
+        {
+            Typos = new TypoGateSettings(true, true, true),
+            SpellingDictionaries = ["he"],
+        };
+        Type("מחצחיק ");
+        await Eventually(() => Focus.Current!.Text == "מצחיק ", "the Hebrew neural typo is fixed in place");
+        await Settled();
+        Assert.Equal("מצחיק ", Focus.Current!.Text);
+    }
+
+    [Fact]
+    public async Task RealWord_IsNotChangedAndCompletionsContinue()
+    {
+        Type("hello ");
+        await Shown("world again");
+        await Settled();
+        Assert.Equal("hello ", Focus.Current!.Text);
+        Assert.False(Overlay.ShowsCorrection);
+    }
+}

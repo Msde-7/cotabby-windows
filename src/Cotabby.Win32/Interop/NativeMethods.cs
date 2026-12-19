@@ -128,6 +128,15 @@ internal static partial class NativeMethods
     [LibraryImport("user32.dll")]
     public static partial IntPtr GetKeyboardLayout(uint idThread);
 
+    public const uint WM_INPUTLANGCHANGEREQUEST = 0x0050;
+
+    [LibraryImport("user32.dll")]
+    public static partial int GetKeyboardLayoutList(int nBuff, IntPtr lpList);
+
+    [LibraryImport("user32.dll", EntryPoint = "PostMessageW", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
     /// <summary>
     /// ToUnicodeEx flag that leaves the kernel keyboard state alone, so a dead key the focused
     /// app is about to combine is not consumed. Windows 10 1607 and later.

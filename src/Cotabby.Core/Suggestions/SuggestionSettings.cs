@@ -1,3 +1,4 @@
+using Cotabby.Core.Correction;
 using Cotabby.Core.Input;
 using Cotabby.Core.Overlay;
 using Cotabby.Core.Spelling;
@@ -66,6 +67,9 @@ public sealed record SuggestionSettings
     public TypoGateSettings Typos { get; init; } = new(
         SuppressCompletionsOnTypo: true, OfferTypoCorrections: true, AutomaticallyFixTypos: false);
     public IReadOnlyList<string> SpellingDictionaries { get; init; } = SpellingDictionaryCatalog.DefaultEnabledCodes;
+
+    /// <summary>Neural typo corrections and layout switching preferences.</summary>
+    public CorrectionSettings Corrections { get; init; } = CorrectionSettings.Default;
 
     public string UserName { get; init; } = "";
     public IReadOnlyList<string> Languages { get; init; } = LanguageCatalog.DefaultLanguages;

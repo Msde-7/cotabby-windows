@@ -5,6 +5,7 @@ using Cotabby.App.Overlay;
 using Cotabby.App.Settings;
 using Cotabby.App.UI.Controls;
 using Cotabby.Core.Context;
+using Cotabby.Core.Correction;
 using Cotabby.Core.Focus;
 using Cotabby.Core.History;
 using Cotabby.Core.Input;
@@ -202,13 +203,18 @@ public sealed class AppHost : IAsyncDisposable
         _hook.KeyEvent += OnGlobalToggleKey;
         SystemEvents.PowerModeChanged += OnPowerModeChanged;
 
+        var languageResolver = new SpellingLanguageResolver();
+        var spellingAdvisor = new TypoCorrectionAdvisor(
+            _spelling, languageResolver, new WindowsSpellChecker(_spelling));
+        var retypeEngine = new RetypeCorrectionEngine();
+        retypeEngine.Start();
         Coordinator = new SuggestionCoordinator(
             _hook, focus, historyAwareEngine, overlay, inserter, new SuggestionWorkController(TimeSpan.Zero),
             loggers.CreateLogger<SuggestionCoordinator>(), ui,
             batterySaverOn: () => _batterySaver.IsOn,
-            typos: new TypoCorrectionAdvisor(
-                _spelling, new SpellingLanguageResolver(), new WindowsSpellChecker(_spelling)),
-            clipboard: clipboard);
+            typos: spellingAdvisor,
+            clipboard: clipboard,
+            corrections: new CorrectionAdvisor(spellingAdvisor, retypeEngine, languageResolver));
         _batterySaver.Changed += OnBatterySaverChanged;
         Coordinator.InlineCaptureActive = () => EmojiPicker.IsCapturing || _macros.IsCapturing;
         Coordinator.History = TypingHistory;

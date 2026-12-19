@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 1,
+  "format": "CBin v1",
+  "retypeRepository": "https://github.com/pupontech/retype",
+  "retypeCommit": "5f7fb01f5a3bfd71617de9431a0086f942007765",
+  "wordfreqVersion": "3.1.1",
+  "generator": "tools/retype-export/export_models.py",
+  "files": [
+    {
+      "path": "en/char_lm.cbin",
+      "bytes": 362836,
+      "sha256": "bf8a128a4fc01a27cbb1f641ea7b922f51ae0b62c9328fb8561bd57862df2e70"
+    },
+    {
+      "path": "en/ctx_lm.cbin",
+      "bytes": 1108168,
+      "sha256": "4869daa9aa937364d9650efce98178939693e9f9f3b5f4cb6b054542ea98d817"
+    },
+    {
+      "path": "en/typo_mlp.cbin",
+      "bytes": 17444,
+      "sha256": "a846c16c4d88a5f3e84d4032b2829c8f51899f715a356052b70bceece46cce88"
+    },
+    {
+      "path": "en/wordfreq.cbin.gz",
+      "bytes": 2494777,
+      "sha256": "3d72e09432d0e9560b5f80f48d932fd36774ec0125be19c95fe1615106fd3b13"
+    },
+    {
+      "path": "he/char_lm.cbin",
+      "bytes": 362836,
+      "sha256": "15b3508adf7625a0646c5af7443dcb43a1e8359f8d3aec4153504ac33f5c4944"
+    },
+    {
+      "path": "he/ctx_lm.cbin",
+      "bytes": 1125856,
+      "sha256": "f7ada84ccbff2b7104799a6c666b7ff16baa38fcd938c1b41f312a02189ae370"
+    },
+    {
+      "path": "he/typo_mlp.cbin",
+      "bytes": 17444,
+      "sha256": "6e7d4f7df5537620bbd8c4713c2f5841017309d42b44c2fd4deb185ee329b54c"
+    },
+    {
+      "path": "he/wordfreq.cbin.gz",
+      "bytes": 3714077,
+      "sha256": "e16f22eb3362f0b83c1060a3e07012283e54ef50ee31f5d4eed58faabbc87a97"
+    }
+  ]
+}

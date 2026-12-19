@@ -109,6 +109,13 @@ internal static class WritingPane
                     s => s.AutoFixTypos, (s, v) => s.AutoFixTypos = v)
                     .Tagged("automatic autocorrect spelling replace instant")
                     .EnabledWhen(s => s.SuppressCompletionsOnTypo && s.OfferTypoCorrections),
+                r.Toggle("Neural Typo Corrections",
+                    "Use the bundled offline neural typo models for English and Hebrew, with a calibrated "
+                    + "abstention gate that avoids changing real words, names, code and other languages. "
+                    + "Off falls back to the spelling dictionaries.",
+                    s => s.NeuralCorrections, (s, v) => s.NeuralCorrections = v)
+                    .Tagged("neural ml model ai retype typo correction english hebrew")
+                    .EnabledWhen(s => s.SuppressCompletionsOnTypo),
                 r.Stacked("Spelling Dictionaries",
                     "Choose which bundled dictionaries Cotabby may use for corrections. "
                     + "With several enabled, Cotabby selects one from the surrounding text.",

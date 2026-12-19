@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Cotabby.Core.Correction;
 using Cotabby.Core.Focus;
 using Cotabby.Core.Spelling;
 using Cotabby.Core.Support;
@@ -162,7 +163,7 @@ public sealed partial class SuggestionCoordinator
         }
 
         string preceding = field.PrecedingText;
-        if (await HandleTypoAsync(requestId, settings, field, sequence, ct).ConfigureAwait(false)) return null;
+        if (await HandleCorrectionAsync(requestId, settings, field, sequence, ct).ConfigureAwait(false)) return null;
         // A completion inside a token would duplicate or splice what follows the caret.
         if (!SuggestionRequestFactory.ShouldGenerate(preceding, field.TrailingText, settings.SuggestWithinWords))
         {
@@ -388,22 +389,23 @@ public sealed partial class SuggestionCoordinator
             DebouncePolicy.Milliseconds(lastLatencyMs, settings.DebounceMs, settings.UsesEndpoint));
 
     /// <summary>
-    /// Runs the typo gate on the word just committed. Returns true when the gate
+    /// Runs the correction advisor on the word just committed. Returns true when the advice
     /// replaced the completion with a suppression, an offer or an automatic fix.
     /// </summary>
-    private async Task<bool> HandleTypoAsync(
+    private async Task<bool> HandleCorrectionAsync(
         string requestId, SuggestionSettings settings, FocusedField field, long sequence, CancellationToken ct)
     {
-        if (_typos is null) return false;
+        if (_corrections is null) return false;
         string preceding = field.PrecedingText;
-        var advice = _typos.Advise(preceding, settings.SpellingDictionaries, settings.Typos);
+        var advice = _corrections.Advise(
+            preceding, settings.SpellingDictionaries, settings.Typos, settings.Corrections);
         var decision = advice.Decision;
         switch (decision.Action)
         {
-            case TypoGateAction.Proceed:
+            case CorrectionAction.Proceed:
                 return false;
 
-            case TypoGateAction.ApplyCorrection when advice.Replacement is not null:
+            case CorrectionAction.ApplyCorrection when advice.Replacement is not null:
                 if (_lastAutoFixedText == preceding) return true;
                 // A key typed after this request was scheduled has a request of its own, which makes
                 // the fix. Marking the text here would make that request skip it as already done.
@@ -415,7 +417,7 @@ public sealed partial class SuggestionCoordinator
                     keySequence: sequence).ConfigureAwait(false);
                 return true;
 
-            case TypoGateAction.OfferCorrection:
+            case CorrectionAction.OfferCorrection:
                 var correction = new TypoCorrection(decision.Word!, decision.CorrectedWord!);
                 Post(() => Present(
                     requestId, new FinalCompletion(decision.CorrectedWord!), field, latencyMs: 0, sequence, ct, correction));

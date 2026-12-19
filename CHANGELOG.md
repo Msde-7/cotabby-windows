@@ -1,5 +1,44 @@
 # Changelog
 
+## Unreleased — feat/retype-neural-correction
+
+Phase 0 and Phase 1 of the retype neural correction architecture: a pure C# port of
+retype's CharGRU, TypoMLP, ContextGRU/BPE, keyboard aligner, skip-bigram index and noisy-channel
+typo engine, wired into Cotabby's existing correction advisor and coordinator.
+
+### Added
+
+- **Dev-only export pipeline** (`tools/retype-export/`): converts pinned retype `.npz` models
+  and wordfreq data into versioned `.cbin` resources under
+  `src/Cotabby.Core/Resources/Correction/` with `manifest.json` (commit, sizes, SHA-256) and
+  `NOTICE.md` (retype MIT, wordfreq attribution), plus golden-vector and decision fixtures.
+- **Pure C# correction runtime** (`Cotabby.Core/Correction/`): `CBinReader`, `CharacterGruModel`,
+  `TypoMlpModel`, `BpeTokenizer`, `ContextGruLanguageModel` (lazy loaded), `CorrectionModelSet`,
+  `KeyboardAligner`, `FrequencyLexicon`, `SkipBigramIndex`, `TypoFeatureExtractor`, `TypoEngine`,
+  `WordDecision` / `WordDecisionEngine`.
+- **Correction advisor composition**: `ICorrectionAdvisor` / `CorrectionAdvisor`; retype is the
+  authority for English and Hebrew when ready, SymSpell remains for other languages and as the
+  fallback when neural corrections are off, loading, or unavailable.
+- **Settings**: “Neural Typo Corrections” toggle in Writing (default on); correction settings
+  snapshot on `SuggestionSettings`.
+- **Input/layout foundations**: `KeyboardEvent` gains `ScanCode`, `IsExtended`, `TimestampTicks`
+  populated by `KeyboardHook`; `IKeyboardLayoutService`, `LayoutCodes`, `PhysicalKeymap` (US/IL),
+  and `WindowsKeyboardLayoutService` (HKL enumeration/read, `WM_INPUTLANGCHANGEREQUEST` switch).
+- **Tests and benchmark**: golden-vector parity for every model, aligner/skip-bigram/typo-engine
+  parity, decision corpus, zero-FP sweeps over 1,362 words, advisor and coordinator integration
+  tests, layout/event tests, and `tools/Cotabby.Tools.CorrectionBench` (all latency budgets pass:
+  CharGRU ≤0.5 ms, typo gate ≤4 ms, ContextGRU pass ≤5 ms).
+
+### Notes
+
+- Phase 2 (word-boundary layout switching tracker/engine/coordinator apply), Phase 3 (context and
+  extended typo kinds), and Phase 4 (stats/tray/packaging UX) are not in this change; see
+  `docs/retype-neural-correction-phase-0-1.md`.
+- Core suite on Linux: 2,508 passed, 4 pre-existing locale-dependent macro test failures.
+- Memory after loading both languages is ~103 MB managed heap (above the ~40 MB future target);
+  tracked as follow-up.
+
+
 ## 0.7.1 — 2026-12-13
 
 Adds four ultra-small, pure-Transformer base models for fast local autocomplete

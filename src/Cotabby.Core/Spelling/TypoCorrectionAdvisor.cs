@@ -1,3 +1,4 @@
+using Cotabby.Core.Correction;
 using Cotabby.Core.Support;
 
 namespace Cotabby.Core.Spelling;
@@ -19,6 +20,7 @@ public readonly record struct TypoAdvice(TypoGateDecision Decision, TypoCorrecti
 /// </summary>
 public sealed class TypoCorrectionAdvisor(
     SymSpellCorrector corrector, SpellingLanguageResolver resolver, ISpellingLexicon? lexicon = null)
+    : ICorrectionAdvisor
 {
     private readonly CurrentWordSpellChecker _spellChecker = new(lexicon ?? corrector);
 
@@ -51,6 +53,14 @@ public sealed class TypoCorrectionAdvisor(
             requiresTrailingSpace: decision.Action == TypoGateAction.ApplyCorrection);
         return replacement is null ? new TypoAdvice(TypoGateDecision.Suppress) : new TypoAdvice(decision, replacement);
     }
+
+    /// <summary>
+    /// SymSpell-only advice in the generalized shape the coordinator uses for every advisor.
+    /// </summary>
+    public CorrectionAdvice Advise(
+        string precedingText, IEnumerable<string> enabledDictionaryCodes, TypoGateSettings settings,
+        CorrectionSettings correctionSettings) =>
+        CorrectionAdvisor.FromTypoAdvice(Advise(precedingText, enabledDictionaryCodes, settings));
 
     /// <summary>
     /// Dictionary words starting with <paramref name="prefix"/>, in the one language the text is in.
