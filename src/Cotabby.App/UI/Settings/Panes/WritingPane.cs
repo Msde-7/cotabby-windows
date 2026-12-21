@@ -2,7 +2,6 @@ using System.Windows;
 using System.Windows.Controls;
 using Cotabby.App.Settings;
 using Cotabby.App.UI.Controls;
-using Cotabby.Core.Spelling;
 using Cotabby.Core.Suggestions;
 
 namespace Cotabby.App.UI.Settings.Panes;
@@ -30,18 +29,12 @@ internal static class WritingPane
         return new SettingsPane("Writing", "\uE70F", "Typo correction, full autocomplete, length, and profile",
             new SettingsCard(null,
                 Rows.Custom(ModeSummary(context))),
-            new SettingsCard("1. Typo correction",
-                r.Toggle("Typo correction",
-                    "Runs first on each word you finish. Keeps working on its own when Full autocomplete is off, "
-                    + "and pauses ghost text on a typo when Full autocomplete is on.",
+            new SettingsCard("1. Neural typo correction",
+                r.Toggle("Neural typo correction",
+                    "Runs first on each English or Hebrew word you finish using the built-in offline neural models. "
+                    + "Keeps working on its own when Full autocomplete is off.",
                     s => s.SuppressCompletionsOnTypo, (s, v) => s.SuppressCompletionsOnTypo = v)
-                    .Tagged("misspell spelling suppress error mistake typo fix step 1"),
-                r.Toggle("Neural typo models",
-                    "Uses the built-in offline English and Hebrew neural models instead of dictionaries. "
-                    + "Other enabled languages still use spelling dictionaries. Off uses spelling dictionaries for every language.",
-                    s => s.NeuralCorrections, (s, v) => s.NeuralCorrections = v)
-                    .Tagged("neural ml model ai retype typo correction english hebrew")
-                    .EnabledWhen(s => s.SuppressCompletionsOnTypo),
+                    .Tagged("misspell spelling suppress error mistake typo fix neural retype english hebrew step 1"),
                 r.Toggle("Offer corrections",
                     "Shows a green fix you apply with your accept key.",
                     s => s.OfferTypoCorrections, (s, v) => s.OfferTypoCorrections = v)
@@ -51,15 +44,10 @@ internal static class WritingPane
                     "Replaces misspelled words automatically when you press Space.",
                     s => s.AutoFixTypos, (s, v) => s.AutoFixTypos = v)
                     .Tagged("automatic autocorrect spelling replace instant")
-                    .EnabledWhen(s => s.SuppressCompletionsOnTypo && s.OfferTypoCorrections),
-                r.Stacked("Spelling dictionaries",
-                    "Languages Cotabby checks. With more than one selected, it picks from surrounding text.",
-                    DictionaryChips(context))
-                    .Tagged("dictionary language multilingual english german spanish french hebrew italian russian")
-                    .EnabledWhen(s => s.SuppressCompletionsOnTypo)),
+                    .EnabledWhen(s => s.SuppressCompletionsOnTypo && s.OfferTypoCorrections)),
             new SettingsCard("2. Full autocomplete",
                 r.Toggle("Full autocomplete",
-                    "Runs after typo correction passes. Predicts words and sentences as ghost text using your "
+                    "Runs after neural typo correction passes. Predicts words and sentences as ghost text using your "
                     + "local LLM or endpoint. Off unloads the local model and disables Length, Acceptance, Profile, and Context below.",
                     s => s.CompletionsEnabled, (s, v) => s.CompletionsEnabled = v)
                     .Tagged("autocomplete ghost text writing completions suggestions extended llm step 2 disable off typo only neural only retype")),
@@ -211,7 +199,6 @@ internal static class WritingPane
 
             bool typo = s.SuppressCompletionsOnTypo;
             bool full = s.CompletionsEnabled;
-            string typoEngine = s.NeuralCorrections ? "neural models" : "spelling dictionaries";
             string model = s.Engine == EngineKind.Endpoint
                 ? (s.EndpointModel.Length > 0 ? s.EndpointModel : "no endpoint model selected")
                 : (context.Host.Runtime.ActiveModel?.DisplayName ?? "no local model loaded");
@@ -219,35 +206,13 @@ internal static class WritingPane
             dot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, typo || full ? "GreenBrush" : "OrangeBrush");
             text.Text = (typo, full) switch
             {
-                (true, true) => $"Running: Typo correction first ({typoEngine}), then full autocomplete ({model}).",
-                (true, false) => $"Running: Typo correction only ({typoEngine}). Full autocomplete is off and the local model is unloaded.",
-                (false, true) => $"Running: Full autocomplete only ({model}). Typo correction is off.",
-                (false, false) => "Both Typo correction and Full autocomplete are off.",
+                (true, true) => $"Running: Neural typo correction first, then full autocomplete ({model}).",
+                (true, false) => "Running: Neural typo correction only. Full autocomplete is off and the local model is unloaded.",
+                (false, true) => $"Running: Full autocomplete only ({model}). Neural typo correction is off.",
+                (false, false) => "Both Neural typo correction and Full autocomplete are off.",
             };
         });
         return row;
-    }
-
-    private static WrapPanel DictionaryChips(SettingsContext context)
-    {
-        var panel = new WrapPanel();
-        context.OnRefresh(() =>
-        {
-            panel.Children.Clear();
-            var enabled = context.Settings.SpellingDictionaries;
-            foreach (var language in SpellingDictionaryCatalog.AllLanguages)
-            {
-                string code = language.Code();
-                string label = language.DisplayName();
-                panel.Children.Add(Chips.Checkable(label, enabled.Contains(code), () => context.Change(s =>
-                {
-                    // Corrections need a dictionary, so the last one stays on.
-                    if (!s.SpellingDictionaries.Remove(code)) s.SpellingDictionaries.Add(code);
-                    else if (s.SpellingDictionaries.Count == 0) s.SpellingDictionaries.Add(code);
-                })));
-            }
-        });
-        return panel;
     }
 
     private static StackPanel ExtendedContext(Rows r)

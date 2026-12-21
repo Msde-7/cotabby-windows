@@ -1,6 +1,5 @@
 using Cotabby.Core.Correction;
 using Cotabby.Core.Spelling;
-using Cotabby.Core.Tests.Spelling;
 
 namespace Cotabby.Core.Tests.Correction;
 
@@ -10,19 +9,10 @@ public class CorrectionAdvisorTests(CorrectionEngineFixture fixture) : IClassFix
     private static readonly TypoGateSettings Automatic = new(true, true, true);
     private static readonly TypoGateSettings AutoNoOffer = new(true, false, true);
 
-    private static TypoCorrectionAdvisor SymSpell(params (SpellingDictionaryLanguage, string)[] dictionaries)
-    {
-        var corrector = TestCorrector.Loaded(
-            dictionaries.Length == 0
-                ? [(SpellingDictionaryLanguage.English, "the 1000\nreceive 900\nhello 900\nworld 800\n")]
-                : dictionaries);
-        return new TypoCorrectionAdvisor(corrector, new SpellingLanguageResolver());
-    }
-
     [Fact]
     public void NeuralEnglishTypoOffersAndPlansReplacement()
     {
-        var advisor = new CorrectionAdvisor(SymSpell(), fixture.Engine, new SpellingLanguageResolver());
+        var advisor = new CorrectionAdvisor(fixture.Engine, new SpellingLanguageResolver());
         var advice = advisor.Advise(
             "usbortiidnate ", ["en"], Offer, CorrectionSettings.Default);
         Assert.Equal(CorrectionAction.OfferCorrection, advice.Decision.Action);
@@ -38,7 +28,7 @@ public class CorrectionAdvisorTests(CorrectionEngineFixture fixture) : IClassFix
     [Fact]
     public void NeuralEnglishTypoAppliesAutomaticallyAfterBareSpace()
     {
-        var advisor = new CorrectionAdvisor(SymSpell(), fixture.Engine, new SpellingLanguageResolver());
+        var advisor = new CorrectionAdvisor(fixture.Engine, new SpellingLanguageResolver());
         var advice = advisor.Advise(
             "usbortiidnate ", ["en"], Automatic, CorrectionSettings.Default);
         Assert.Equal(CorrectionAction.ApplyCorrection, advice.Decision.Action);
@@ -47,10 +37,10 @@ public class CorrectionAdvisorTests(CorrectionEngineFixture fixture) : IClassFix
     }
 
     [Fact]
-    public void NeuralHebrewTypoIsFixedWhenHebrewIsEnabled()
+    public void NeuralHebrewTypoIsFixedEvenWhenNotInDictionaryList()
     {
-        var advisor = new CorrectionAdvisor(SymSpell(), fixture.Engine, new SpellingLanguageResolver());
-        var advice = advisor.Advise("מחצחיק ", ["he"], Automatic, CorrectionSettings.Default);
+        var advisor = new CorrectionAdvisor(fixture.Engine, new SpellingLanguageResolver());
+        var advice = advisor.Advise("מחצחיק ", [], Automatic, CorrectionSettings.Default);
         Assert.Equal(CorrectionAction.ApplyCorrection, advice.Decision.Action);
         Assert.Equal("מחצחיק", advice.Decision.Word);
         Assert.Equal("מצחיק", advice.Decision.CorrectedWord);
@@ -59,11 +49,9 @@ public class CorrectionAdvisorTests(CorrectionEngineFixture fixture) : IClassFix
     }
 
     [Fact]
-    public void NeuralEngineIsAuthorityAndKeepsRealWordsWithoutConsultingSymSpell()
+    public void NeuralEngineIsSoleAuthorityAndKeepsRealWords()
     {
-        var advisor = new CorrectionAdvisor(SymSpell(), fixture.Engine, new SpellingLanguageResolver());
-        // SymSpell's tiny dictionary does not know "subordinate", but once retype is ready its Keep
-        // is final and the word is not rewritten.
+        var advisor = new CorrectionAdvisor(fixture.Engine, new SpellingLanguageResolver());
         var advice = advisor.Advise("subordinate ", ["en"], Offer, CorrectionSettings.Default);
         Assert.Equal(CorrectionAction.Proceed, advice.Decision.Action);
         Assert.Null(advice.Replacement);
@@ -74,7 +62,7 @@ public class CorrectionAdvisorTests(CorrectionEngineFixture fixture) : IClassFix
     [Fact]
     public void GuardsKeepTitleCaseAndDottedTokensUntouched()
     {
-        var advisor = new CorrectionAdvisor(SymSpell(), fixture.Engine, new SpellingLanguageResolver());
+        var advisor = new CorrectionAdvisor(fixture.Engine, new SpellingLanguageResolver());
         foreach (string text in new[] { "Usbortiidnate ", "USBORTIIDNATE ", "usbortiidnate.py ", "Enconmiscs " })
         {
             var advice = advisor.Advise(text, ["en"], Offer, CorrectionSettings.Default);
@@ -83,42 +71,39 @@ public class CorrectionAdvisorTests(CorrectionEngineFixture fixture) : IClassFix
     }
 
     [Fact]
-    public void NeuralDisabledFallsBackToSymSpell()
+    public void NeuralDisabledFlagStillUsesNeuralEngineWithoutSymSpellFallback()
     {
-        var advisor = new CorrectionAdvisor(SymSpell(), fixture.Engine, new SpellingLanguageResolver());
+        var advisor = new CorrectionAdvisor(fixture.Engine, new SpellingLanguageResolver());
         var settings = CorrectionSettings.Default with { NeuralCorrections = false };
-        var advice = advisor.Advise("teh ", ["en"], Offer, settings);
+        var advice = advisor.Advise("usbortiidnate ", ["en"], Offer, settings);
         Assert.Equal(CorrectionAction.OfferCorrection, advice.Decision.Action);
-        Assert.Equal("the", advice.Decision.CorrectedWord);
-        Assert.Equal("symspell", advice.Decision.Kind);
+        Assert.Equal("subordinate", advice.Decision.CorrectedWord);
+        Assert.Equal("ml", advice.Decision.Kind);
     }
 
     [Fact]
-    public void ColdNeuralModelsFallBackToSymSpell()
+    public void ColdNeuralModelsProceedWithoutSymSpellFallback()
     {
         var cold = new RetypeCorrectionEngine(Fixtures.ResourcesDirectory);
-        var advisor = new CorrectionAdvisor(SymSpell(), cold, new SpellingLanguageResolver());
+        var advisor = new CorrectionAdvisor(cold, new SpellingLanguageResolver());
         var advice = advisor.Advise("teh ", ["en"], Offer, CorrectionSettings.Default);
-        Assert.Equal(CorrectionAction.OfferCorrection, advice.Decision.Action);
-        Assert.Equal("the", advice.Decision.CorrectedWord);
-        Assert.Equal("symspell", advice.Decision.Kind);
+        Assert.Equal(CorrectionAction.Proceed, advice.Decision.Action);
+        Assert.Null(advice.Replacement);
     }
 
     [Fact]
-    public void OtherLanguagesUseSymSpell()
+    public void OtherLanguagesProceedWithoutSymSpellFallback()
     {
-        var sym = SymSpell((SpellingDictionaryLanguage.German, "das 1000\nhaus 900\n"));
-        var advisor = new CorrectionAdvisor(sym, fixture.Engine, new SpellingLanguageResolver());
+        var advisor = new CorrectionAdvisor(fixture.Engine, new SpellingLanguageResolver());
         var advice = advisor.Advise("dass ", ["de"], Offer, CorrectionSettings.Default);
-        Assert.Equal(CorrectionAction.OfferCorrection, advice.Decision.Action);
-        Assert.Equal("das", advice.Decision.CorrectedWord);
-        Assert.Equal("symspell", advice.Decision.Kind);
+        Assert.Equal(CorrectionAction.Proceed, advice.Decision.Action);
+        Assert.Null(advice.Replacement);
     }
 
     [Fact]
     public void PunctuationDelimiterOffersInsteadOfAutoFixingAndSuppressesWhenOffersAreOff()
     {
-        var advisor = new CorrectionAdvisor(SymSpell(), fixture.Engine, new SpellingLanguageResolver());
+        var advisor = new CorrectionAdvisor(fixture.Engine, new SpellingLanguageResolver());
         var offer = advisor.Advise("usbortiidnate, ", ["en"], Automatic, CorrectionSettings.Default);
         Assert.Equal(CorrectionAction.OfferCorrection, offer.Decision.Action);
         Assert.Equal("subordinate, ", offer.Replacement!.Value.ReplacementText);
@@ -131,7 +116,7 @@ public class CorrectionAdvisorTests(CorrectionEngineFixture fixture) : IClassFix
     [Fact]
     public void GateSwitchesOffWhenSuppressCompletionsIsOff()
     {
-        var advisor = new CorrectionAdvisor(SymSpell(), fixture.Engine, new SpellingLanguageResolver());
+        var advisor = new CorrectionAdvisor(fixture.Engine, new SpellingLanguageResolver());
         var settings = new TypoGateSettings(
             SuppressCompletionsOnTypo: false, OfferTypoCorrections: true, AutomaticallyFixTypos: true);
         var advice = advisor.Advise("usbortiidnate ", ["en"], settings, CorrectionSettings.Default);
@@ -139,13 +124,11 @@ public class CorrectionAdvisorTests(CorrectionEngineFixture fixture) : IClassFix
     }
 
     [Fact]
-    public void NoCommittedWordOrNoLanguagesProceeds()
+    public void NoCommittedWordProceeds()
     {
-        var advisor = new CorrectionAdvisor(SymSpell(), fixture.Engine, new SpellingLanguageResolver());
+        var advisor = new CorrectionAdvisor(fixture.Engine, new SpellingLanguageResolver());
         Assert.Equal(CorrectionAction.Proceed,
             advisor.Advise("usbortiidnate", ["en"], Offer, CorrectionSettings.Default).Decision.Action);
-        Assert.Equal(CorrectionAction.Proceed,
-            advisor.Advise("usbortiidnate ", [], Offer, CorrectionSettings.Default).Decision.Action);
         Assert.Equal(CorrectionAction.Proceed,
             advisor.Advise("", ["en"], Offer, CorrectionSettings.Default).Decision.Action);
     }

@@ -215,7 +215,7 @@ public sealed class AppHost : IAsyncDisposable
             batterySaverOn: () => _batterySaver.IsOn,
             typos: spellingAdvisor,
             clipboard: clipboard,
-            corrections: new CorrectionAdvisor(spellingAdvisor, retypeEngine, languageResolver));
+            corrections: new CorrectionAdvisor(retypeEngine, languageResolver));
         _batterySaver.Changed += OnBatterySaverChanged;
         Coordinator.InlineCaptureActive = () => EmojiPicker.IsCapturing || _macros.IsCapturing;
         Coordinator.History = TypingHistory;
@@ -286,7 +286,7 @@ public sealed class AppHost : IAsyncDisposable
         if (!Settings.CompletionsEnabled)
         {
             return Settings.SuppressCompletionsOnTypo
-                ? (true, Settings.NeuralCorrections ? "Typo correction only · Neural models" : "Typo correction only · Dictionaries")
+                ? (true, "Neural typo correction only")
                 : (false, "Autocomplete and typo correction are off");
         }
         if (Settings.Engine == EngineKind.Endpoint)

@@ -16,7 +16,7 @@ public sealed class SuggestionCoordinatorNeuralCorrectionTests : CoordinatorHarn
     }
 
     public SuggestionCoordinatorNeuralCorrectionTests(CorrectionEngineFixture fixture)
-        : base(SymSpell(), corrections: new CorrectionAdvisor(SymSpell(), fixture.Engine, new SpellingLanguageResolver()))
+        : base(SymSpell(), corrections: new CorrectionAdvisor(fixture.Engine, new SpellingLanguageResolver()))
     {
     }
 

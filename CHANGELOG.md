@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.8.6 — 2026-12-21
+
+### Changed
+
+- Made the built-in English and Hebrew neural typo engine the only typo-correction path in
+  `CorrectionAdvisor`. Removed SymSpell/dictionary fallback from typo correction (including while
+  models are loading, unavailable, or for other languages) and removed the `NeuralCorrections`
+  toggle and `Spelling dictionaries` picker from **Settings → Writing** and the system tray menu.
+  Existing `settings.json` keys still deserialize cleanly without error.
+- Renamed **1. Typo correction** to **1. Neural typo correction** and simplified the status text
+  to `Neural typo correction only`.
+
 ## 0.8.5 — 2026-12-21
 
 ### Changed

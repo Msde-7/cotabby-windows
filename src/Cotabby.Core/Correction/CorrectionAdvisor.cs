@@ -6,17 +6,18 @@ using Cotabby.Core.Support;
 namespace Cotabby.Core.Correction;
 
 /// <summary>
-/// Composite correction advisor. For English and Hebrew, when neural corrections are enabled and
-/// the retype-derived engine for that language is ready, the retype engine is the single
-/// authority: its typo fixes become offers or automatic fixes, and its Keep means leave the word
-/// alone (never letting SymSpell disagree). For other languages, when neural corrections are off,
-/// or while/if the models are unavailable, the existing SymSpell <see cref="TypoCorrectionAdvisor"/>
-/// handles the word exactly as before.
+/// Neural-only correction advisor. For English and Hebrew, the bundled retype-derived neural engine
+/// is the sole typo-correction authority: its typo fixes become offers or automatic fixes, and its
+/// Keep means leave the word alone. Dictionary/SymSpell autocorrect is not used. When the neural
+/// models are still loading, unavailable, or the word is in another language, the advisor proceeds
+/// without modifying the word.
 /// </summary>
-public sealed class CorrectionAdvisor(
-    TypoCorrectionAdvisor fallback, RetypeCorrectionEngine retype, SpellingLanguageResolver? resolver = null)
+public sealed class CorrectionAdvisor(RetypeCorrectionEngine retype, SpellingLanguageResolver? resolver = null)
     : ICorrectionAdvisor
 {
+    private static readonly SpellingDictionaryLanguage[] SupportedLanguages =
+        [SpellingDictionaryLanguage.English, SpellingDictionaryLanguage.Hebrew];
+
     private readonly SpellingLanguageResolver _resolver = resolver ?? new SpellingLanguageResolver();
 
     public CorrectionAdvice Advise(
@@ -27,11 +28,8 @@ public sealed class CorrectionAdvisor(
         var committed = CaretWordContext.CommittedWordIn(precedingText);
         if (committed is not { } current) return new CorrectionAdvice(CorrectionDecision.Proceed);
 
-        var languages = SpellingDictionaryCatalog.Languages(enabledDictionaryCodes);
-        if (languages.Count == 0) return new CorrectionAdvice(CorrectionDecision.Proceed);
-        var language = _resolver.Resolve(precedingText, current.Word, languages);
-        if (language is { } resolved && correctionSettings.NeuralCorrections
-            && resolved is SpellingDictionaryLanguage.English or SpellingDictionaryLanguage.Hebrew)
+        var language = _resolver.Resolve(precedingText, current.Word, SupportedLanguages);
+        if (language is { } resolved)
         {
             string layout = resolved == SpellingDictionaryLanguage.English ? LayoutCodes.Us : LayoutCodes.Il;
             if (retype.IsReady(layout))
@@ -41,14 +39,10 @@ public sealed class CorrectionAdvisor(
                 {
                     return BuildTypoFix(precedingText, current.Word, current.Delimiter, fix.ToText, fix.Kind, fix.Reason, settings);
                 }
-                // The retype engine is the one authority for this language. Abstaining means the
-                // word is kept as-is and normal completions may proceed.
-                return new CorrectionAdvice(CorrectionDecision.Proceed);
             }
-            // Models are still loading, disabled by a failure, or unavailable: fall through to SymSpell.
         }
 
-        return FromTypoAdvice(fallback.Advise(precedingText, enabledDictionaryCodes, settings));
+        return new CorrectionAdvice(CorrectionDecision.Proceed);
     }
 
     internal static CorrectionAdvice BuildTypoFix(
