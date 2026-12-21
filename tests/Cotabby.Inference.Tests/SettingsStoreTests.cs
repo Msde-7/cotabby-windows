@@ -18,6 +18,23 @@ public sealed class SettingsStoreTests : IDisposable
     }
 
     [Fact]
+    public void DefaultsEnableAutomaticEnglishAndHebrewCorrectionsAndRespectOptOut()
+    {
+        var settings = _store.Load();
+        var defaults = settings.ToSuggestionSettings();
+        Assert.True(defaults.Typos.AutomaticallyFixTypos);
+        Assert.True(defaults.Corrections.NeuralCorrections);
+        Assert.Equal(["en", "he"], defaults.SpellingDictionaries);
+
+        settings.AutoFixTypos = false;
+        settings.SpellingDictionaries = ["en"];
+        _store.Save(settings);
+        var saved = _store.Load().ToSuggestionSettings();
+        Assert.False(saved.Typos.AutomaticallyFixTypos);
+        Assert.Equal(["en"], saved.SpellingDictionaries);
+    }
+
+    [Fact]
     public void CorruptFile_IsBackedUpBeforeTheDefaultsLoad()
     {
         File.WriteAllText(_store.Path, "{ \"Enabled\": fal");

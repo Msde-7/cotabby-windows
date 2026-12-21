@@ -72,7 +72,7 @@ public sealed class AppSettings
     // Corrections
     public bool SuppressCompletionsOnTypo { get; set; } = true;
     public bool OfferTypoCorrections { get; set; } = true;
-    public bool AutoFixTypos { get; set; }
+    public bool AutoFixTypos { get; set; } = true;
     public List<string> SpellingDictionaries { get; set; } = [.. SpellingDictionaryCatalog.DefaultEnabledCodes];
     public bool NeuralCorrections { get; set; } = true;
     public bool AutomaticLayoutSwitching { get; set; } = true;

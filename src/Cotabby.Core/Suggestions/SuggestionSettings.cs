@@ -65,7 +65,7 @@ public sealed record SuggestionSettings
     public bool PredictAheadWhileTyping { get; init; } = true;
 
     public TypoGateSettings Typos { get; init; } = new(
-        SuppressCompletionsOnTypo: true, OfferTypoCorrections: true, AutomaticallyFixTypos: false);
+        SuppressCompletionsOnTypo: true, OfferTypoCorrections: true, AutomaticallyFixTypos: true);
     public IReadOnlyList<string> SpellingDictionaries { get; init; } = SpellingDictionaryCatalog.DefaultEnabledCodes;
 
     /// <summary>Neural typo corrections and layout switching preferences.</summary>

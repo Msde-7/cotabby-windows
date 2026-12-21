@@ -11,6 +11,7 @@ public sealed class SuggestionCoordinatorTypoTests : CoordinatorHarness
 
     public SuggestionCoordinatorTypoTests() : base(Advisor())
     {
+        Coordinator.Settings = Typos(offer: true, autoFix: false);
     }
 
     private static TypoCorrectionAdvisor Advisor()

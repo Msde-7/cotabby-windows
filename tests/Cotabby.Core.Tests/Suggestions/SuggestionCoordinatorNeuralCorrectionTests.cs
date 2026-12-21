@@ -23,6 +23,10 @@ public sealed class SuggestionCoordinatorNeuralCorrectionTests : CoordinatorHarn
     [Fact]
     public async Task NeuralTypo_IsOfferedAndAcceptedAsOneReplacement()
     {
+        Coordinator.Settings = SuggestionSettings.Default with
+        {
+            Typos = new TypoGateSettings(true, true, false),
+        };
         Type("usbortiidnate ");
         await Shown("subordinate");
         Assert.True(Overlay.ShowsCorrection);
@@ -31,26 +35,18 @@ public sealed class SuggestionCoordinatorNeuralCorrectionTests : CoordinatorHarn
     }
 
     [Fact]
-    public async Task NeuralTypo_IsFixedAutomaticallyAfterASpace()
+    public async Task NeuralTypo_IsFixedAutomaticallyAfterASpaceByDefault()
     {
-        Coordinator.Settings = SuggestionSettings.Default with
-        {
-            Typos = new TypoGateSettings(true, true, true),
-        };
         Type("usbortiidnate ");
         await Eventually(() => Focus.Current!.Text == "subordinate ", "the neural typo is fixed in place");
+        await Shown("world again");
         await Settled();
         Assert.Equal("subordinate ", Focus.Current!.Text);
     }
 
     [Fact]
-    public async Task NeuralHebrewTypo_IsFixedAutomaticallyWhenHebrewEnabled()
+    public async Task NeuralHebrewTypo_IsFixedAutomaticallyByDefault()
     {
-        Coordinator.Settings = SuggestionSettings.Default with
-        {
-            Typos = new TypoGateSettings(true, true, true),
-            SpellingDictionaries = ["he"],
-        };
         Type("מחצחיק ");
         await Eventually(() => Focus.Current!.Text == "מצחיק ", "the Hebrew neural typo is fixed in place");
         await Settled();
