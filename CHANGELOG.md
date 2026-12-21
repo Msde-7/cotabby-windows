@@ -1,18 +1,23 @@
 # Changelog
 
-## 0.8.8 — 2026-12-21
+## 0.8.9 — 2026-12-21
 
 ### Fixed
 
 - Automatic typo correction now checks the word as soon as the app shows the space.
   The next letter used to cancel a fix while Cotabby waited to request a completion.
 - Keys typed during a correction now arrive after the replacement, in order.
+- A skipped or rejected replacement no longer prevents a later attempt on the same word.
 - Cotabby checks that the original field still has focus before sending each batch
   of keys. It checks sign-in and verification metadata before reading field text.
   This adapts the focus check from [Cotabby #923](https://github.com/FuJacob/cotabby/pull/923).
 
 Regression tests cover fast typing, keys arriving during a replacement, and focus changes.
 The bundled models, memory requirements, and self-contained Windows x64 ZIP layout are unchanged.
+
+## 0.8.8 — 2026-12-21
+
+The release workflow stopped during testing. Version 0.8.9 includes these changes.
 
 ## 0.8.7 — 2026-12-21
 

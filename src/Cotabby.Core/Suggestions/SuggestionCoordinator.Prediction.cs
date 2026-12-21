@@ -429,7 +429,6 @@ public sealed partial class SuggestionCoordinator
                 var hold = _hook.BeginHold();
                 try
                 {
-                    _lastAutoFixedText = preceding;
                     await ApplyCorrectionAsync(
                         new TypoCorrection(decision.Word!, decision.CorrectedWord!), requiresTrailingSpace: true,
                         offered: (field, preceding), keySequence: sequence).ConfigureAwait(false);
