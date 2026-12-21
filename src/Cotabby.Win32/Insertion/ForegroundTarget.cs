@@ -9,6 +9,12 @@ namespace Cotabby.Win32.Insertion;
 /// </summary>
 public static class ForegroundTarget
 {
+    /// <summary>A foreground window can contain several fields, including protected ones.</summary>
+    public static bool CanEdit(FocusedField target, FocusedField? live) =>
+        live is not null && target.IsSameField(live)
+        && !target.IsSecure && !live.IsSecure
+        && !CredentialFieldDetector.IsCredentialField(target) && !CredentialFieldDetector.IsCredentialField(live);
+
     /// <summary>True when the foreground window still holds <paramref name="target"/>.</summary>
     public static bool Holds(FocusedField target)
     {
