@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.8.7 — 2026-12-21
+
+### Fixed
+
+- Ordinary English and Hebrew typos are corrected again. The retype-derived engine now runs
+  retype's deterministic stages before the neural abstention gate: the curated English
+  misspelling table (`definately` → `definitely`, `recieve` → `receive`, `becuase` → `because`,
+  `tomorow` → `tomorrow`), single-character repetition (`helllo` → `hello`), adjacent
+  transposition (`wrold` → `world`, `teh` → `the`, `adn` → `and`, `thsi` → `this`) and
+  single-character omission, with retype's Zipf, competitor-gap and character-LM thresholds.
+  Previously only the neural gate ran, and it keeps almost every common typo, so corrections
+  rarely fired and only completions appeared.
+- A typo replacement is now sent as one `SendInput` batch with its deletes, so losing the
+  foreground mid-edit can no longer leave the word half deleted.
+
 ## 0.8.6 — 2026-12-21
 
 ### Changed

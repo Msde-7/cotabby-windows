@@ -62,27 +62,39 @@ public sealed class WordDecisionEngine
         }
 
         bool isTitle = false;
+        bool strictlyLower = false;
         string low;
         if (layout == "us")
         {
             isTitle = core.Length > 0 && char.IsUpper(core[0]) && IsPythonLower(core[1..]);
-            if (!(IsPythonLower(core) || isTitle)) return WordDecision.KeepDecision;
-            // The neural stage itself only runs on strictly lowercase cores; Title-case fixes
-            // come from retype's earlier special-case stages.
-            if (!IsPythonLower(core)) return WordDecision.KeepDecision;
-            low = core;
+            strictlyLower = IsPythonLower(core);
+            if (!(strictlyLower || isTitle)) return WordDecision.KeepDecision;
+            low = isTitle ? core.ToLowerInvariant() : core;
         }
         else
         {
             // Hebrew has no letter case and Python's islower() is false for it; retype's earlier
             // stages handle Hebrew, and the neural layer accepts it the same way.
             if (core.Any(char.IsUpper)) return WordDecision.KeepDecision;
+            strictlyLower = true;
             low = core;
         }
 
-        // Neural noisy-channel layer conditions.
-        if (low.Length < 4 || !IsCleanScriptToken(low, lang)) return WordDecision.KeepDecision;
+        if (!IsCleanScriptToken(low, lang)) return WordDecision.KeepDecision;
         double curZipf = engine.Lexicon.SingleTokenZipf(low);
+
+        // Retype's deterministic stages (curated misspellings, repetition, transposition and
+        // omission) run before the neural gate and fix the ordinary typos the gate abstains on.
+        if (curZipf < 3.05 && !(layout == "il" && curZipf >= 2.0)
+            && DeterministicTypoStages.TryFix(layout, core, low, isTitle, curZipf, engine) is { } staged)
+        {
+            return BuildFix(layout, word, core, staged.CorrectedCore, staged.Kind, staged.Reason, staged.Zipf);
+        }
+
+        // The neural noisy-channel layer only runs on strictly lowercase cores; Title-case
+        // fixes come from the deterministic stages above.
+        if (!strictlyLower) return WordDecision.KeepDecision;
+        if (low.Length < 4) return WordDecision.KeepDecision;
         if (curZipf >= 2.2) return WordDecision.KeepDecision;
 
         bool isProperPrefix = engine.Lexicon.IsCommonPrefix(low);
@@ -90,20 +102,25 @@ public sealed class WordDecisionEngine
         var pred = engine.Suggest(low, curZipf, isProperPrefix, otherLayoutZipf);
         if (pred is null || pred.Target == low) return WordDecision.KeepDecision;
 
-        string fixedCore = isTitle ? char.ToUpperInvariant(pred.Target[0]) + pred.Target[1..] : pred.Target;
-        int coreIndex = word.IndexOf(core, StringComparison.Ordinal);
-        if (coreIndex < 0) return WordDecision.KeepDecision;
-        string fixedWord = string.Concat(word.AsSpan(0, coreIndex), fixedCore, word.AsSpan(coreIndex + core.Length));
-        if (fixedWord == word) return WordDecision.KeepDecision;
-
-        var fixedKeys = PhysicalKeymap.StringToKeys(fixedWord, layout) ?? [];
         double curLm = engine.CharLm.MeanLogProb(low);
         double candLm = engine.CharLm.MeanLogProb(pred.Target);
         double deltaLm = candLm - curLm;
         string kind = pred.Align.DelCnt > 0 && pred.Align.DlOps == pred.Align.DelCnt ? "omit" : "ml";
         string reason = string.Create(CultureInfo.InvariantCulture,
             $"typo:{kind}(z:{curZipf:0.0}->{pred.TargetZipf:0.0}, Δlm:{deltaLm:+0.00;-0.00;0.00})");
-        return new WordDecision.TypoFix(layout, word, fixedWord, kind, reason, pred.TargetZipf, fixedKeys);
+        return BuildFix(layout, word, core, pred.Target, kind, reason, pred.TargetZipf);
+    }
+
+    /// <summary>Swaps the core of <paramref name="word"/> for a fix, keeping outer punctuation.</summary>
+    private static WordDecision BuildFix(
+        string layout, string word, string core, string fixedCore, string kind, string reason, double targetZipf)
+    {
+        int coreIndex = word.IndexOf(core, StringComparison.Ordinal);
+        if (coreIndex < 0) return WordDecision.KeepDecision;
+        string fixedWord = string.Concat(word.AsSpan(0, coreIndex), fixedCore, word.AsSpan(coreIndex + core.Length));
+        if (fixedWord == word) return WordDecision.KeepDecision;
+        var fixedKeys = PhysicalKeymap.StringToKeys(fixedWord, layout) ?? [];
+        return new WordDecision.TypoFix(layout, word, fixedWord, kind, reason, targetZipf, fixedKeys);
     }
 
     private double OtherLayoutZipf(string core, string layout)

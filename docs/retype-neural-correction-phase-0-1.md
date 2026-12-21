@@ -74,6 +74,12 @@ The engine ports live in `Correction/Engine/`:
   or `BackCorrect` decisions. The engine applies retype's casing, script, punctuation,
   elongation, dotted-token, proper-prefix, and other-layout guards, and keeps outer
   punctuation in `ToText`.
+- `DeterministicTypoStages` ports the deterministic part of retype's `suggest_minor_typo`
+  that runs before the neural gate: the curated English misspelling table, single-character
+  repetition, adjacent transposition, the three-character missing-double-letter recovery and
+  single-character omission, with retype's Zipf, competitor-gap and character-LM thresholds.
+  The neural gate remains the last stage, so its golden-vector parity and the
+  zero-false-positive posture are unchanged.
 
 `Correction/` now has `ICorrectionAdvisor`, `CorrectionAdvice`, `CorrectionDecision`, and
 `CorrectionSettings`. `CorrectionAdvisor` combines the retype engine with the existing
@@ -145,8 +151,11 @@ on Linux:
   guards; coordinator `SwitchTo` plus `ReplaceAsync` apply flow and overlay card; the
   installed-layout hint and settings rows; `ForegroundTarget` checks; coordinator tests with
   a fake layout service.
-- Phase 3: the `ContextTypoResolver` port, missing-space/space-shift/pre-typo variants,
-  multi-word back-correction, and mid-word or idle switching behind flags.
+- Phase 3: the `ContextTypoResolver` port, missing-space/space-shift variants, multi-word
+  back-correction, and mid-word or idle switching behind flags. The single-edit deterministic
+  stages (misspellings, repetition, transposition and omission) are now in
+  `DeterministicTypoStages`; the remaining detector-specific validity and acronym lists are
+  still outstanding.
 - Phase 4: persistent correction counters and tray or dashboard stats. The release workflow
   still needs the copy and required-file update for the correction notes, third-party
   notices, license, and `Resources/Correction`. That workflow edit could not be pushed with

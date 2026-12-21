@@ -45,6 +45,16 @@ public sealed class SuggestionCoordinatorNeuralCorrectionTests : CoordinatorHarn
     }
 
     [Fact]
+    public async Task OrdinaryEnglishTypo_IsFixedAutomaticallyAfterASpace()
+    {
+        Type("I think this is wrold ");
+        await Eventually(
+            () => Focus.Current!.Text == "I think this is world ",
+            "the deterministic typo is fixed in place");
+        await Settled();
+    }
+
+    [Fact]
     public async Task NeuralHebrewTypo_IsFixedAutomaticallyByDefault()
     {
         Type("מחצחיק ");

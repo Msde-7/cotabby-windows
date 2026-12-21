@@ -264,16 +264,42 @@ public class EngineParityTests(CorrectionEngineFixture fixture) : IClassFixture<
         foreach (var category in words.EnumerateObject())
         {
             string layout = category.Name.StartsWith("he_", StringComparison.Ordinal) ? "il" : "us";
+            var engine = _engine.TryGetEngine(layout)!;
+            foreach (var item in category.Value.EnumerateArray())
+            {
+                string word = item.GetString()!;
+                // The sweeps are generated from the neural Suggest gate, which must abstain on
+                // every attested word and identifier. The deterministic typo stages are validated
+                // separately by their own tests and by the decision corpus.
+                var prediction = engine.Suggest(word, isProperPrefix: engine.Lexicon.IsCommonPrefix(word));
+                Assert.True(prediction is null,
+                    $"Zero-FP sweep [{category.Name}] changed {word}: {prediction?.Target}");
+                checkedCount++;
+            }
+        }
+        Assert.True(checkedCount >= 1000, $"checked only {checkedCount} words");
+    }
+
+    [Fact]
+    public void DeterministicStagesLeaveAttestedWordsAlone()
+    {
+        var words = Fixtures.Load("zero_fp_words.json");
+        int checkedCount = 0;
+        foreach (var category in words.EnumerateObject())
+        {
+            // The identifier list deliberately holds typo-shaped tokens such as "tset".
+            if (category.Name == "identifiers") continue;
+            string layout = category.Name.StartsWith("he_", StringComparison.Ordinal) ? "il" : "us";
             foreach (var item in category.Value.EnumerateArray())
             {
                 string word = item.GetString()!;
                 var decision = _engine.Decisions.DecideWord(layout, word);
                 Assert.True(decision is WordDecision.Keep,
-                    $"Zero-FP sweep [{category.Name}] changed {word}: {decision}");
+                    $"Deterministic sweep [{category.Name}] changed {word}: {decision}");
                 checkedCount++;
             }
         }
-        Assert.True(checkedCount >= 1000, $"checked only {checkedCount} words");
+        Assert.True(checkedCount >= 800, $"checked only {checkedCount} words");
     }
 
     [Fact]

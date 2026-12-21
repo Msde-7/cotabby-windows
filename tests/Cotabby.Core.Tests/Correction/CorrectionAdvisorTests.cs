@@ -49,6 +49,18 @@ public class CorrectionAdvisorTests(CorrectionEngineFixture fixture) : IClassFix
     }
 
     [Fact]
+    public void DeterministicEnglishTypoAppliesWithNeuralEngine()
+    {
+        var advisor = new CorrectionAdvisor(fixture.Engine, new SpellingLanguageResolver());
+        var advice = advisor.Advise(
+            "I think this is wrold ", ["en", "he"], Automatic, CorrectionSettings.Default);
+        Assert.Equal(CorrectionAction.ApplyCorrection, advice.Decision.Action);
+        Assert.Equal("wrold", advice.Decision.Word);
+        Assert.Equal("world", advice.Decision.CorrectedWord);
+        Assert.Equal("world ", advice.Replacement!.Value.ReplacementText);
+    }
+
+    [Fact]
     public void NeuralEngineIsSoleAuthorityAndKeepsRealWords()
     {
         var advisor = new CorrectionAdvisor(fixture.Engine, new SpellingLanguageResolver());
