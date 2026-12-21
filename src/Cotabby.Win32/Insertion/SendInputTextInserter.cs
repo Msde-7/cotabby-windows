@@ -1,7 +1,6 @@
 using Cotabby.Core.Focus;
 using Cotabby.Core.Insertion;
 using Cotabby.Core.Suggestions;
-using Cotabby.Core.Support;
 using Cotabby.Win32.Clipboard;
 using Microsoft.Extensions.Logging;
 
@@ -189,12 +188,14 @@ public sealed class SendInputTextInserter : ITextInserter
         if (string.IsNullOrEmpty(text)) return (await SendBackspacesAsync(target, backspaces, ct).ConfigureAwait(false), null);
         ct.ThrowIfCancellationRequested();
 
-        // The text itself is logged at Debug only, so the default log never holds it.
         bool typed = SyntheticKeys.CanType(text);
         _logger.LogInformation(
             "Inserter ({Path}) {Len} chars target.pid={Pid} target.proc={Proc}",
             typed ? "unicode" : "clipboard paste", text.Length, target.ProcessId, target.ProcessName);
-        _logger.LogDebug("Inserter text \"{Text}\" hex={Hex}", LogText.Escape(text), LogText.Hex(text));
+
+        // A physical key between separate deletes and typing would become part of the edit.
+        if (SyntheticKeys.CanBatchReplacement(backspaces, text))
+            return (Send(target, () => KeySender.SendReplacement(backspaces, text), "replacement"), null);
 
         if (typed)
         {
