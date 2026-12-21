@@ -120,10 +120,11 @@ public sealed partial class SuggestionCoordinator
             });
             return null;
         }
-        // Whatever is left of the quiet time after a key, once the host has shown it. A key in
-        // the meantime cancels this work, so a fast typist still starts no generation per key.
-        var quiet = _work.Debounce - _clock.GetElapsedTime(submittedAt);
-        if (quiet > TimeSpan.Zero) await Task.Delay(quiet, _clock, ct).ConfigureAwait(false);
+        // After Space the next letter can cancel a local fix before the completion timer fires.
+        // Run the normal field checks and correction first, but still debounce generation.
+        bool checkBeforeDebounce = wait.Typed == ' ' && settings.Typos.AutomaticallyFixTypos
+            && _corrections is not null && field is not null && EndsWithTyped(field.PrecedingText, ' ');
+        if (!checkBeforeDebounce) await WaitForQuietAsync(submittedAt, ct).ConfigureAwait(false);
         RecordHistory(field);
         if (field is null)
         {
@@ -169,6 +170,7 @@ public sealed partial class SuggestionCoordinator
             _logger.LogDebug("Request {ReqId} skipped: writing completions are disabled.", requestId);
             return null;
         }
+        if (checkBeforeDebounce) await WaitForQuietAsync(submittedAt, ct).ConfigureAwait(false);
         // A completion inside a token would duplicate or splice what follows the caret.
         if (!SuggestionRequestFactory.ShouldGenerate(preceding, field.TrailingText, settings.SuggestWithinWords))
         {
@@ -186,6 +188,12 @@ public sealed partial class SuggestionCoordinator
             return null;
         }
         return field;
+    }
+
+    private Task WaitForQuietAsync(long submittedAt, CancellationToken ct)
+    {
+        var remaining = _work.Debounce - _clock.GetElapsedTime(submittedAt);
+        return remaining > TimeSpan.Zero ? Task.Delay(remaining, _clock, ct) : Task.CompletedTask;
     }
 
     /// <summary>
@@ -415,11 +423,21 @@ public sealed partial class SuggestionCoordinator
                 // A key typed after this request was scheduled has a request of its own, which makes
                 // the fix. Marking the text here would make that request skip it as already done.
                 if (Interlocked.Read(ref _keySequence) != sequence) return true;
-                _lastAutoFixedText = preceding;
                 ct.ThrowIfCancellationRequested();
-                await ApplyCorrectionAsync(
-                    new TypoCorrection(decision.Word!, decision.CorrectedWord!), requiresTrailingSpace: true,
-                    keySequence: sequence).ConfigureAwait(false);
+                // Keep the next word behind the edit, just as for a Tab acceptance. Otherwise
+                // a letter arriving during the final field read can be deleted by the fix.
+                var hold = _hook.BeginHold();
+                try
+                {
+                    _lastAutoFixedText = preceding;
+                    await ApplyCorrectionAsync(
+                        new TypoCorrection(decision.Word!, decision.CorrectedWord!), requiresTrailingSpace: true,
+                        offered: (field, preceding), keySequence: sequence).ConfigureAwait(false);
+                }
+                finally
+                {
+                    hold.Release();
+                }
                 return true;
 
             case CorrectionAction.OfferCorrection:

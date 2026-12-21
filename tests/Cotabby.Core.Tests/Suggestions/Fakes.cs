@@ -317,9 +317,12 @@ internal sealed class FakeFocus : IFocusTracker, ITextInserter
         }
     }
 
+    public Action? BeforeReplace { get; set; }
+
     public Task<bool> ReplaceAsync(FocusedField target, int deleteCount, string text, CancellationToken ct)
     {
         if (IgnoresEdits) return Task.FromResult(true);
+        BeforeReplace?.Invoke();
         lock (_gate)
         {
             var updated = _field!.Text[..^deleteCount] + text;

@@ -45,6 +45,29 @@ public sealed class SuggestionCoordinatorNeuralCorrectionTests : CoordinatorHarn
     }
 
     [Fact]
+    public async Task AutoFix_PreservesKeysTypedDuringReplacement()
+    {
+        Focus.BeforeReplace = () => Type("th");
+        Type("I thik ");
+        await Settled();
+        await HoldEnded();
+        Assert.Equal("I think th", Focus.Current!.Text);
+    }
+
+    [Fact]
+    public async Task AutoFixOnSpace_DoesNotWaitForEndpointDebounce()
+    {
+        Coordinator.Settings = SuggestionSettings.Default with { UsesEndpoint = true, DebounceMs = 10_000 };
+
+        Type("I thik ");
+        await Eventually(() => Focus.Current!.Text == "I think ", "the local fix precedes the endpoint delay");
+        Type("the nueral ");
+        await Eventually(() => Focus.Current!.Text == "I think the neural ", "the next word is corrected too");
+        await KeysHandled();
+        Assert.Empty(Engine.Requests);
+    }
+
+    [Fact]
     public async Task OrdinaryEnglishTypo_IsFixedAutomaticallyAfterASpace()
     {
         Type("I think this is wrold ");
