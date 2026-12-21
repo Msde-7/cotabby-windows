@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.8.5 — 2026-12-21
+
+### Changed
+
+- Reorganized **Settings → Writing** into exact execution order with a live status summary line
+  at the top: **1. Typo correction** (runs first on finished words; `Typo correction`,
+  `Neural typo models`, `Offer corrections`, `Auto-fix after Space`, and `Spelling dictionaries`)
+  and **2. Full autocomplete** (runs after typo correction passes; off unloads the local model
+  and dims `Length`, `Acceptance`, `Profile`, and `Context`).
+- Matched the system tray menu labels and order (`Typo correction`, `Neural typo models`,
+  `Full autocomplete`) and simplified the status text (`Typo correction only · Neural models`,
+  `Typo correction only · Dictionaries`, `Autocomplete and typo correction are off`).
+- Rewrote descriptions in plain language, removing "calibrated abstention gate" jargon.
+
+### Fixed
+
+- Wired `Rows.Toggle` to `Checked`/`Unchecked` (under `SettingsContext`'s refresh guard) so UI
+  Automation `TogglePattern.Toggle()` saves settings and updates row dimming like a mouse click.
+
+### Included since 0.8.4
+
+- Send chat-completions instruction as system message to prevent prompt echoes (`a7ec18c`).
+
 ## 0.8.4 — 2026-12-21
 
 ### Fixed

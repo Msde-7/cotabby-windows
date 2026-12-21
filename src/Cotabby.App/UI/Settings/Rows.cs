@@ -82,7 +82,11 @@ internal sealed class Rows(SettingsContext context)
         string title, string subtitle, Func<AppSettings, bool> get, Action<AppSettings, bool> set)
     {
         var toggle = new CheckBox().Styled("Toggle");
-        toggle.Click += (_, _) => context.Change(s => set(s, toggle.IsChecked == true));
+        // Checked/Unchecked fires for clicks, keyboard activation, and UIA TogglePattern.Toggle().
+        // Programmatic refreshes run under SettingsContext's guard, so they never write back.
+        void Commit() => context.Change(s => set(s, toggle.IsChecked == true));
+        toggle.Checked += (_, _) => Commit();
+        toggle.Unchecked += (_, _) => Commit();
         context.OnRefresh(() => toggle.IsChecked = get(context.Settings));
         return Labeled(title, subtitle, toggle);
     }

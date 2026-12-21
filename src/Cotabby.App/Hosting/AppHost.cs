@@ -286,8 +286,8 @@ public sealed class AppHost : IAsyncDisposable
         if (!Settings.CompletionsEnabled)
         {
             return Settings.SuppressCompletionsOnTypo
-                ? (true, Settings.NeuralCorrections ? "Ready · Neural typo corrections only" : "Ready · Typo corrections only")
-                : (false, "Completions and typo corrections are off");
+                ? (true, Settings.NeuralCorrections ? "Typo correction only · Neural models" : "Typo correction only · Dictionaries")
+                : (false, "Autocomplete and typo correction are off");
         }
         if (Settings.Engine == EngineKind.Endpoint)
         {

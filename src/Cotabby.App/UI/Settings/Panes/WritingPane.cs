@@ -27,41 +27,42 @@ internal static class WritingPane
         var languages = new LanguageEditor(context.Host);
         context.OnRefresh(languages.Refresh);
 
-        return new SettingsPane("Writing", "\uE70F", "Completions, typo corrections, length, and profile",
-            new SettingsCard("Features",
-                r.Toggle("Writing Completions",
-                    "Show ghost-text sentence and word completions while you type. Turn off to unload the "
-                    + "completion model and only use typo corrections.",
-                    s => s.CompletionsEnabled, (s, v) => s.CompletionsEnabled = v)
-                    .Tagged("autocomplete ghost text writing completions suggestions extended disable off typo only neural only retype"),
-                r.Toggle("Typo Corrections",
-                    "Check finished words for typos and pause completions when one looks misspelled.",
+        return new SettingsPane("Writing", "\uE70F", "Typo correction, full autocomplete, length, and profile",
+            new SettingsCard(null,
+                Rows.Custom(ModeSummary(context))),
+            new SettingsCard("1. Typo correction",
+                r.Toggle("Typo correction",
+                    "Runs first on each word you finish. Keeps working on its own when Full autocomplete is off, "
+                    + "and pauses ghost text on a typo when Full autocomplete is on.",
                     s => s.SuppressCompletionsOnTypo, (s, v) => s.SuppressCompletionsOnTypo = v)
-                    .Tagged("misspell spelling suppress error mistake typo fix hide suggestions on typo"),
-                r.Toggle("Offer Corrections on Typo",
-                    "After you finish a word, shows a green replacement you can apply with your accept key.",
+                    .Tagged("misspell spelling suppress error mistake typo fix step 1"),
+                r.Toggle("Neural typo models",
+                    "Uses the built-in offline English and Hebrew neural models instead of dictionaries. "
+                    + "Other enabled languages still use spelling dictionaries. Off uses spelling dictionaries for every language.",
+                    s => s.NeuralCorrections, (s, v) => s.NeuralCorrections = v)
+                    .Tagged("neural ml model ai retype typo correction english hebrew")
+                    .EnabledWhen(s => s.SuppressCompletionsOnTypo),
+                r.Toggle("Offer corrections",
+                    "Shows a green fix you apply with your accept key.",
                     s => s.OfferTypoCorrections, (s, v) => s.OfferTypoCorrections = v)
                     .Tagged("correct fix spelling autocorrect spell check mistake rewrite")
                     .EnabledWhen(s => s.SuppressCompletionsOnTypo),
-                r.Toggle("Automatically Fix Typos",
-                    "After you press Space, replaces a misspelled word without requiring your accept key.",
+                r.Toggle("Auto-fix after Space",
+                    "Replaces misspelled words automatically when you press Space.",
                     s => s.AutoFixTypos, (s, v) => s.AutoFixTypos = v)
                     .Tagged("automatic autocorrect spelling replace instant")
                     .EnabledWhen(s => s.SuppressCompletionsOnTypo && s.OfferTypoCorrections),
-                r.Toggle("Neural Typo Corrections",
-                    "Use the bundled offline neural typo models for English and Hebrew, with a calibrated "
-                    + "abstention gate that avoids changing real words, names, code and other languages. "
-                    + "Off falls back to the spelling dictionaries.",
-                    s => s.NeuralCorrections, (s, v) => s.NeuralCorrections = v)
-                    .Tagged("neural ml model ai retype typo correction english hebrew")
-                    .EnabledWhen(s => s.SuppressCompletionsOnTypo)),
-            new SettingsCard("Corrections",
-                r.Stacked("Spelling Dictionaries",
-                    "Choose which bundled dictionaries Cotabby may use for corrections. "
-                    + "With several enabled, Cotabby selects one from the surrounding text.",
+                r.Stacked("Spelling dictionaries",
+                    "Languages Cotabby checks. With more than one selected, it picks from surrounding text.",
                     DictionaryChips(context))
                     .Tagged("dictionary language multilingual english german spanish french hebrew italian russian")
                     .EnabledWhen(s => s.SuppressCompletionsOnTypo)),
+            new SettingsCard("2. Full autocomplete",
+                r.Toggle("Full autocomplete",
+                    "Runs after typo correction passes. Predicts words and sentences as ghost text using your "
+                    + "local LLM or endpoint. Off unloads the local model and disables Length, Acceptance, Profile, and Context below.",
+                    s => s.CompletionsEnabled, (s, v) => s.CompletionsEnabled = v)
+                    .Tagged("autocomplete ghost text writing completions suggestions extended llm step 2 disable off typo only neural only retype")),
             new SettingsCard("Length",
                 r.Radios("Length",
                     "How many words Cotabby aims for per suggestion. Shorter is snappier; "
@@ -176,6 +177,56 @@ internal static class WritingPane
 
     private static void SetCustomRange(AppSettings settings, int low, int high) =>
         (settings.CustomLowWords, settings.CustomHighWords) = WordCountPreset.Clamp(low, high);
+
+    private static FrameworkElement ModeSummary(SettingsContext context)
+    {
+        var dot = new System.Windows.Shapes.Ellipse
+        {
+            Width = 9,
+            Height = 9,
+            Margin = new Thickness(0, 5, 9, 0),
+            VerticalAlignment = VerticalAlignment.Top,
+        };
+        var text = Ui.Text("").Themed(TextBlock.ForegroundProperty, "TextPrimary");
+        text.TextWrapping = TextWrapping.Wrap;
+        var row = new DockPanel { Margin = new Thickness(0, 12, 0, 12), Children = { dot, text } };
+        DockPanel.SetDock(dot, Dock.Left);
+
+        context.OnRefresh(() =>
+        {
+            var s = context.Settings;
+            bool paused = s.Pause?.IsActive(DateTimeOffset.Now) == true;
+            if (!s.Enabled)
+            {
+                dot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "OrangeBrush");
+                text.Text = "Cotabby is off.";
+                return;
+            }
+            if (paused)
+            {
+                dot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "OrangeBrush");
+                text.Text = s.Pause?.StatusText(DateTimeOffset.Now) ?? "Cotabby is paused.";
+                return;
+            }
+
+            bool typo = s.SuppressCompletionsOnTypo;
+            bool full = s.CompletionsEnabled;
+            string typoEngine = s.NeuralCorrections ? "neural models" : "spelling dictionaries";
+            string model = s.Engine == EngineKind.Endpoint
+                ? (s.EndpointModel.Length > 0 ? s.EndpointModel : "no endpoint model selected")
+                : (context.Host.Runtime.ActiveModel?.DisplayName ?? "no local model loaded");
+
+            dot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, typo || full ? "GreenBrush" : "OrangeBrush");
+            text.Text = (typo, full) switch
+            {
+                (true, true) => $"Running: Typo correction first ({typoEngine}), then full autocomplete ({model}).",
+                (true, false) => $"Running: Typo correction only ({typoEngine}). Full autocomplete is off and the local model is unloaded.",
+                (false, true) => $"Running: Full autocomplete only ({model}). Typo correction is off.",
+                (false, false) => "Both Typo correction and Full autocomplete are off.",
+            };
+        });
+        return row;
+    }
 
     private static WrapPanel DictionaryChips(SettingsContext context)
     {
