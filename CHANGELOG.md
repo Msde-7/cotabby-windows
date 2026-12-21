@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.8.2 — 2026-12-21
+
+### Changed
+
+- Moved all writing and typo correction on/off switches into a top-level **Features** card at the
+  top of **Settings → Writing** (**Writing Completions**, **Typo Corrections**, **Offer Corrections
+  on Typo**, **Automatically Fix Typos**, and **Neural Typo Corrections**), with **Spelling
+  Dictionaries** directly below.
+
 ## 0.8.1 — 2026-12-21
 
 Adds a **Writing Completions** toggle so Cotabby can run in typo-correction-only mode using the

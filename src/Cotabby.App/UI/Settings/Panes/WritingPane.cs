@@ -27,13 +27,41 @@ internal static class WritingPane
         var languages = new LanguageEditor(context.Host);
         context.OnRefresh(languages.Refresh);
 
-        return new SettingsPane("Writing", "\uE70F", "Completions, length, profile, and corrections",
-            new SettingsCard("Writing Completions",
-                r.Toggle("Enable Writing Completions",
+        return new SettingsPane("Writing", "\uE70F", "Completions, typo corrections, length, and profile",
+            new SettingsCard("Features",
+                r.Toggle("Writing Completions",
                     "Show ghost-text sentence and word completions while you type. Turn off to unload the "
-                    + "completion model and only use typo corrections (including the bundled neural typo models).",
+                    + "completion model and only use typo corrections.",
                     s => s.CompletionsEnabled, (s, v) => s.CompletionsEnabled = v)
-                    .Tagged("autocomplete ghost text writing completions suggestions extended disable off typo only neural only retype")),
+                    .Tagged("autocomplete ghost text writing completions suggestions extended disable off typo only neural only retype"),
+                r.Toggle("Typo Corrections",
+                    "Check finished words for typos and pause completions when one looks misspelled.",
+                    s => s.SuppressCompletionsOnTypo, (s, v) => s.SuppressCompletionsOnTypo = v)
+                    .Tagged("misspell spelling suppress error mistake typo fix hide suggestions on typo"),
+                r.Toggle("Offer Corrections on Typo",
+                    "After you finish a word, shows a green replacement you can apply with your accept key.",
+                    s => s.OfferTypoCorrections, (s, v) => s.OfferTypoCorrections = v)
+                    .Tagged("correct fix spelling autocorrect spell check mistake rewrite")
+                    .EnabledWhen(s => s.SuppressCompletionsOnTypo),
+                r.Toggle("Automatically Fix Typos",
+                    "After you press Space, replaces a misspelled word without requiring your accept key.",
+                    s => s.AutoFixTypos, (s, v) => s.AutoFixTypos = v)
+                    .Tagged("automatic autocorrect spelling replace instant")
+                    .EnabledWhen(s => s.SuppressCompletionsOnTypo && s.OfferTypoCorrections),
+                r.Toggle("Neural Typo Corrections",
+                    "Use the bundled offline neural typo models for English and Hebrew, with a calibrated "
+                    + "abstention gate that avoids changing real words, names, code and other languages. "
+                    + "Off falls back to the spelling dictionaries.",
+                    s => s.NeuralCorrections, (s, v) => s.NeuralCorrections = v)
+                    .Tagged("neural ml model ai retype typo correction english hebrew")
+                    .EnabledWhen(s => s.SuppressCompletionsOnTypo)),
+            new SettingsCard("Corrections",
+                r.Stacked("Spelling Dictionaries",
+                    "Choose which bundled dictionaries Cotabby may use for corrections. "
+                    + "With several enabled, Cotabby selects one from the surrounding text.",
+                    DictionaryChips(context))
+                    .Tagged("dictionary language multilingual english german spanish french hebrew italian russian")
+                    .EnabledWhen(s => s.SuppressCompletionsOnTypo)),
             new SettingsCard("Length",
                 r.Radios("Length",
                     "How many words Cotabby aims for per suggestion. Shorter is snappier; "
@@ -112,33 +140,6 @@ internal static class WritingPane
                     .EnabledWhen(s => s.CompletionsEnabled),
                 Rows.Planned("Sign-Off", "How you end an email, offered after a closing line.",
                     Rows.PlannedButtons("Edit"))),
-            new SettingsCard("Corrections",
-                r.Toggle("Hide Suggestions on Typo",
-                    "Pauses normal completions when a finished word looks misspelled.",
-                    s => s.SuppressCompletionsOnTypo, (s, v) => s.SuppressCompletionsOnTypo = v)
-                    .Tagged("misspell spelling suppress error mistake"),
-                r.Toggle("Offer Corrections on Typo",
-                    "After you finish a word, shows a green replacement you can apply with your accept key.",
-                    s => s.OfferTypoCorrections, (s, v) => s.OfferTypoCorrections = v)
-                    .Tagged("correct fix spelling autocorrect spell check mistake rewrite")
-                    .EnabledWhen(s => s.SuppressCompletionsOnTypo),
-                r.Toggle("Automatically Fix Typos",
-                    "After you press Space, replaces a misspelled word without requiring your accept key.",
-                    s => s.AutoFixTypos, (s, v) => s.AutoFixTypos = v)
-                    .Tagged("automatic autocorrect spelling replace instant")
-                    .EnabledWhen(s => s.SuppressCompletionsOnTypo && s.OfferTypoCorrections),
-                r.Toggle("Neural Typo Corrections",
-                    "Use the bundled offline neural typo models for English and Hebrew, with a calibrated "
-                    + "abstention gate that avoids changing real words, names, code and other languages. "
-                    + "Off falls back to the spelling dictionaries.",
-                    s => s.NeuralCorrections, (s, v) => s.NeuralCorrections = v)
-                    .Tagged("neural ml model ai retype typo correction english hebrew")
-                    .EnabledWhen(s => s.SuppressCompletionsOnTypo),
-                r.Stacked("Spelling Dictionaries",
-                    "Choose which bundled dictionaries Cotabby may use for corrections. "
-                    + "With several enabled, Cotabby selects one from the surrounding text.",
-                    DictionaryChips(context))
-                    .Tagged("dictionary language multilingual english german spanish french hebrew italian russian")),
             new SettingsCard("Context",
                 r.Toggle("Include Clipboard Context",
                     "Let suggestions reference whatever you most recently copied.",
