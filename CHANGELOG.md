@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (feat/retype-neural-correction)
+## 0.8.0 — 2026-12-21
 
 This adds Phase 0 and Phase 1 of the retype neural correction architecture. The CharGRU,
 TypoMLP, ContextGRU/BPE, keyboard aligner, skip-bigram index, and noisy-channel typo engine
