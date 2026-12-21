@@ -53,6 +53,7 @@ public sealed class AppSettings
     public string PluggedInModelId { get; set; } = "";
 
     // Writing
+    public bool CompletionsEnabled { get; set; } = true;
     public string UserName { get; set; } = "";
     public List<string> Languages { get; set; } = [.. LanguageCatalog.DefaultLanguages];
     public string CompletionLengthPreset { get; set; } = WordCountPreset.Default.Id;
@@ -167,6 +168,7 @@ public sealed class AppSettings
         AcceptPunctuationWithWord = AcceptPunctuationWithWord,
         AddSpaceAfterAccept = AddSpaceAfterAccept,
         DisplayMode = DisplayMode,
+        CompletionsEnabled = CompletionsEnabled,
         SuggestWithinWords = SuggestWithinWords,
         PredictAheadWhileTyping = PredictAheadWhileTyping,
         ShowFollowingWords = ShowFollowingWords,

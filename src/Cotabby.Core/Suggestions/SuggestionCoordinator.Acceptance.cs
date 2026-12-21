@@ -34,7 +34,7 @@ public sealed partial class SuggestionCoordinator
             ClearSession();
             // Keep the key for a moment so a quick second press accepts the next suggestion
             // instead of reaching the host as a Tab.
-            OwnAcceptKeyBriefly(field);
+            if (settings.CompletionsEnabled) OwnAcceptKeyBriefly(field);
             string offeredFor = _expectedPreceding;
             Chain(() => ApplyCorrectionAsync(correction, requiresTrailingSpace: false, (field, offeredFor), hold: hold));
             return;

@@ -164,6 +164,11 @@ public sealed partial class SuggestionCoordinator
 
         string preceding = field.PrecedingText;
         if (await HandleCorrectionAsync(requestId, settings, field, sequence, ct).ConfigureAwait(false)) return null;
+        if (!settings.CompletionsEnabled)
+        {
+            _logger.LogDebug("Request {ReqId} skipped: writing completions are disabled.", requestId);
+            return null;
+        }
         // A completion inside a token would duplicate or splice what follows the caret.
         if (!SuggestionRequestFactory.ShouldGenerate(preceding, field.TrailingText, settings.SuggestWithinWords))
         {

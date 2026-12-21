@@ -55,6 +55,9 @@ public sealed record SuggestionSettings
 
     public SuggestionDisplayMode DisplayMode { get; init; }
 
+    /// <summary>When off, skips ghost-text completions and prompt generation while keeping typo corrections active.</summary>
+    public bool CompletionsEnabled { get; init; } = true;
+
     /// <summary>When off, one word of the prediction shows at a time and the rest waits behind it.</summary>
     public bool ShowFollowingWords { get; init; } = true;
 

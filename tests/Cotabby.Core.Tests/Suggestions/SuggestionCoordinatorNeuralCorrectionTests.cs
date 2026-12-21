@@ -62,4 +62,62 @@ public sealed class SuggestionCoordinatorNeuralCorrectionTests : CoordinatorHarn
         Assert.Equal("hello ", Focus.Current!.Text);
         Assert.False(Overlay.ShowsCorrection);
     }
+
+    [Fact]
+    public async Task CompletionsDisabled_StillAutoFixesEnglishAndHebrewNeuralTyposWithoutGenerating()
+    {
+        Coordinator.Settings = SuggestionSettings.Default with { CompletionsEnabled = false };
+
+        Type("usbortiidnate ");
+        await Eventually(() => Focus.Current!.Text == "subordinate ", "the English neural typo is fixed in place");
+        await StaysHidden();
+        Assert.Empty(Engine.Requests);
+
+        Focus.Focus(Fields.Text(""));
+        Type("מחצחיק ");
+        await Eventually(() => Focus.Current!.Text == "מצחיק ", "the Hebrew neural typo is fixed in place");
+        await StaysHidden();
+        Assert.Empty(Engine.Requests);
+    }
+
+    [Fact]
+    public async Task CompletionsDisabled_OffersCorrectionWithoutPrefetchingOrOwningNextTab()
+    {
+        Coordinator.Settings = SuggestionSettings.Default with
+        {
+            CompletionsEnabled = false,
+            Typos = new TypoGateSettings(true, true, false),
+        };
+
+        Type("usbortiidnate ");
+        await Shown("subordinate");
+        Assert.True(Overlay.ShowsCorrection);
+        await Settled();
+        Assert.Empty(Engine.Requests);
+
+        Assert.True(Hook.Press(Keys.Tab()));
+        await Eventually(() => Focus.Current!.Text == "subordinate ", "the offered neural typo is replaced");
+        await StaysHidden();
+        Assert.Empty(Engine.Requests);
+        Assert.False(Hook.Press(Keys.Tab()));
+    }
+
+    [Fact]
+    public async Task CompletionsDisabled_DoesNotPrewarmOrGenerateForNormalText()
+    {
+        int prewarms = 0;
+        Coordinator.Prewarm = (_, _) =>
+        {
+            Interlocked.Increment(ref prewarms);
+            return Task.CompletedTask;
+        };
+        Coordinator.Settings = SuggestionSettings.Default with { CompletionsEnabled = false };
+
+        Focus.Focus(Fields.Text("hello ", pid: 200) with { FieldId = "other" });
+        await Settled();
+        Type("world ");
+        await StaysHidden();
+        Assert.Equal(0, prewarms);
+        Assert.Empty(Engine.Requests);
+    }
 }

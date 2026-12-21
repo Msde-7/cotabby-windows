@@ -126,8 +126,9 @@ public sealed class AppHost : IAsyncDisposable
     /// </summary>
     public event Action<string?>? ModelStatusChanged;
 
-    /// <summary>The engine the last apply saw, so a change of engine can load or free the local model.</summary>
+    /// <summary>The engine and completion mode the last apply saw, so changes can load or free the local model.</summary>
     private EngineKind? _appliedEngine;
+    private bool? _appliedCompletionsEnabled;
 
     public AppHost(
         SynchronizationContext ui, GhostOverlayWindow overlay, GhostOverlayWindow macroPreview,
@@ -282,6 +283,12 @@ public sealed class AppHost : IAsyncDisposable
     {
         if (!Settings.Enabled) return (false, "Cotabby is off");
         if (Settings.Pause?.StatusText(DateTimeOffset.Now) is { } paused) return (false, paused);
+        if (!Settings.CompletionsEnabled)
+        {
+            return Settings.SuppressCompletionsOnTypo
+                ? (true, Settings.NeuralCorrections ? "Ready · Neural typo corrections only" : "Ready · Typo corrections only")
+                : (false, "Completions and typo corrections are off");
+        }
         if (Settings.Engine == EngineKind.Endpoint)
         {
             return Settings.EndpointModel.Length > 0
@@ -338,7 +345,7 @@ public sealed class AppHost : IAsyncDisposable
         _endpoint.UpdateSettings(Settings.EndpointSettings);
         TypingHistory.ApplyPreferences(Settings.TypingHistoryPreferences);
         // A cold local server would make the first suggestion wait for the model to load.
-        if (Settings.Engine == EngineKind.Endpoint) _ = _endpoint.PrewarmAsync();
+        if (Settings.CompletionsEnabled && Settings.Engine == EngineKind.Endpoint) _ = _endpoint.PrewarmAsync();
         EmojiPicker.Enabled = Settings.EmojiPickerEnabled;
         EmojiPicker.PreferredSkinTone = Settings.EmojiSkinTone;
         EmojiPicker.PreferredGender = Settings.EmojiGender;
@@ -401,12 +408,19 @@ public sealed class AppHost : IAsyncDisposable
     private void ApplyEngineResidency()
     {
         var previous = _appliedEngine;
+        var previousCompletions = _appliedCompletionsEnabled;
         _appliedEngine = Settings.Engine;
+        _appliedCompletionsEnabled = Settings.CompletionsEnabled;
+        if (!Settings.CompletionsEnabled)
+        {
+            if (previousCompletions == true || Runtime.IsReady) FreeLocalModel();
+            return;
+        }
         if (Settings.Engine == EngineKind.Endpoint)
         {
             if (previous == EngineKind.Local) FreeLocalModel();
         }
-        else if (previous == EngineKind.Endpoint)
+        else if (previous == EngineKind.Endpoint || previousCompletions == false)
         {
             _ = LoadCachedModelAsync();
         }
@@ -434,7 +448,8 @@ public sealed class AppHost : IAsyncDisposable
     /// Loads the selected model if it is already on disk, at startup or after a switch back to the
     /// local engine. Never downloads. The tray shows the load and how it ended. Called on the UI thread.
     /// </summary>
-    public Task LoadCachedModelAsync() => LoadShowingStatusAsync(TryLoadCachedAsync);
+    public Task LoadCachedModelAsync() =>
+        Settings.CompletionsEnabled ? LoadShowingStatusAsync(TryLoadCachedAsync) : Task.CompletedTask;
 
     /// <summary>
     /// Loads the model picked by hand, which is on disk, as the tray's model menu does. The tray
@@ -458,8 +473,8 @@ public sealed class AppHost : IAsyncDisposable
             LogError(ex, "Loading the model failed.");
             status = "Model load failed: " + ex.Message;
         }
-        // The endpoint may have been picked again while the model loaded. That switch frees it.
-        ModelStatusChanged?.Invoke(Settings.Engine == EngineKind.Local ? status : null);
+        // The endpoint may have been picked again, or completions turned off, while the model loaded.
+        ModelStatusChanged?.Invoke(Settings.CompletionsEnabled && Settings.Engine == EngineKind.Local ? status : null);
     }
 
     /// <summary>Frees the local model. The local engine suggests nothing until a model is loaded again.</summary>
@@ -495,7 +510,7 @@ public sealed class AppHost : IAsyncDisposable
     /// </summary>
     public async Task<bool> TryLoadCachedAsync()
     {
-        if (Settings.Engine == EngineKind.Endpoint) return true;
+        if (!Settings.CompletionsEnabled || Settings.Engine == EngineKind.Endpoint) return true;
         var model = ResolveActiveModel();
         if (!ModelDownloader.IsCached(model)) return false;
         return await LoadAsync(model).ConfigureAwait(false);
@@ -583,7 +598,7 @@ public sealed class AppHost : IAsyncDisposable
     {
         try
         {
-            if (Settings.Engine != EngineKind.Local || !Runtime.IsReady) return;
+            if (!Settings.CompletionsEnabled || Settings.Engine != EngineKind.Local || !Runtime.IsReady) return;
             var wanted = ResolveActiveModel();
             if (wanted.Id == Runtime.ActiveModel?.Id || !ModelDownloader.IsCached(wanted)) return;
             await LoadAsync(wanted);

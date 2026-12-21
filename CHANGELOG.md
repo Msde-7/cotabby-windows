@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.8.1 — 2026-12-21
+
+Adds a **Writing Completions** toggle so Cotabby can run in typo-correction-only mode using the
+bundled offline English and Hebrew neural typo models without loading the completion model or
+generating ghost-text suggestions.
+
+### Added
+
+- `CompletionsEnabled` setting (default `true` for backward compatibility) in `SuggestionSettings`
+  and `AppSettings`, exposed as **Enable Writing Completions** at the top of **Settings → Writing**
+  and as a checkable **Writing Completions** item in the system tray menu.
+- When completions are turned off:
+  - English and Hebrew automatic/offered neural typo corrections stay active (behind the existing
+    credential-field gate).
+  - Ghost-text generation, anchor restores, prompt prewarming, post-correction/post-accept
+    prefetching, endpoint prewarming, and screen OCR are skipped.
+  - The local completion model is unloaded to free memory and is not loaded on startup until
+    completions are turned back on.
+  - Post-correction `Tab` ownership is skipped so the next `Tab` passes through to the host.
+  - Status text reports `Ready · Neural typo corrections only` (or `Ready · Typo corrections only`
+    when neural corrections are off), completion-only rows in **Settings → Writing** are disabled,
+    and completion-only tray menu items are hidden.
+- Unit tests in `SuggestionCoordinatorNeuralCorrectionTests` and `SettingsStoreTests`.
+
+### Included since 0.8.0
+
+- Batched short Windows typo corrections in one `SendInput` call (`676e976`).
+- Automatic English and Hebrew typo fixes enabled by default before completion (`ba354fd`).
+
 ## 0.8.0 — 2026-12-21
 
 This adds Phase 0 and Phase 1 of the retype neural correction architecture. The CharGRU,
