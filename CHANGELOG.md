@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.4 — 2026-12-21
+
+### Fixed
+
+- Visually dim disabled Settings rows (`Opacity = 0.45`, matching planned rows) so turning off
+  **Writing Completions**, **Typo Corrections**, or **Offer Corrections on Typo** clearly greys
+  out the dependent rows and switches.
+
 ## 0.8.3 — 2026-12-21
 
 ### Fixed
