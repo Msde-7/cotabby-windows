@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.8.3 — 2026-12-21
+
+### Fixed
+
+- Reset each Settings pane's scroll position to the top when switching panes via the sidebar (and
+  reset search results scroll when typing a new query), so **Settings → Writing** always opens
+  showing the top-level **Features** card instead of staying scrolled down to **Context**.
+  Search-result jumps still scroll to the matched row.
+
 ## 0.8.2 — 2026-12-21
 
 ### Changed
