@@ -1,5 +1,4 @@
 using Cotabby.Core.Context;
-using Cotabby.Core.Correction;
 using Cotabby.Core.Focus;
 using Cotabby.Core.History;
 using Cotabby.Core.Input;
@@ -62,7 +61,6 @@ public sealed partial class SuggestionCoordinator : IAsyncDisposable
     private readonly Func<bool> _batterySaverOn;
     private readonly TimeProvider _clock;
     private readonly TypoCorrectionAdvisor? _typos;
-    private readonly ICorrectionAdvisor? _corrections;
     private readonly ClipboardContextSource? _clipboard;
     private readonly SuggestionDismissalMemory _dismissals = new();
     private readonly SuggestionAnchorCache _anchors;
@@ -167,8 +165,7 @@ public sealed partial class SuggestionCoordinator : IAsyncDisposable
         Func<bool>? batterySaverOn = null,
         TimeProvider? clock = null,
         TypoCorrectionAdvisor? typos = null,
-        IClipboardReader? clipboard = null,
-        ICorrectionAdvisor? corrections = null)
+        IClipboardReader? clipboard = null)
     {
         _hook = hook;
         _focus = focus;
@@ -181,7 +178,6 @@ public sealed partial class SuggestionCoordinator : IAsyncDisposable
         _batterySaverOn = batterySaverOn ?? (() => false);
         _clock = clock ?? TimeProvider.System;
         _typos = typos;
-        _corrections = corrections ?? typos;
         _clipboard = clipboard is null ? null : new ClipboardContextSource(clipboard, _clock);
         _anchors = new SuggestionAnchorCache(_clock);
         _handleEvent = state => HandleEvent((KeyboardEvent)state!);
@@ -256,7 +252,6 @@ public sealed partial class SuggestionCoordinator : IAsyncDisposable
             Post(() =>
             {
                 CancelSession("settings changed");
-                CancelPrewarm();
                 _closedField = null;
                 TrackScreen(_focus.Current, value);
             });

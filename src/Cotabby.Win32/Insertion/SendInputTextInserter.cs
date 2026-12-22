@@ -1,6 +1,7 @@
 using Cotabby.Core.Focus;
 using Cotabby.Core.Insertion;
 using Cotabby.Core.Suggestions;
+using Cotabby.Core.Support;
 using Cotabby.Win32.Clipboard;
 using Microsoft.Extensions.Logging;
 
@@ -53,7 +54,7 @@ public sealed class SendInputTextInserter : ITextInserter
     private const int VerifyTimeoutMs = 300;
     private const int VerifyPollMs = 30;
 
-    /// <summary>Lets the host apply a batch of deletes before the field is read again.</summary>
+    /// <summary>Lets the host apply the deletes before the replacement text arrives.</summary>
     private const int DeleteSettleMs = 40;
 
     /// <summary>Lets the host see the clipboard update before the paste.</summary>
@@ -70,6 +71,9 @@ public sealed class SendInputTextInserter : ITextInserter
 
     /// <summary>Pause between typed bursts, so the host's input queue drains.</summary>
     private const int BurstGapMs = 20;
+
+    /// <summary>Pause between the backspaces of a replacement.</summary>
+    private const int BackspaceSpacingMs = 4;
 
     public async Task<bool> ReplaceAsync(FocusedField target, int deleteCount, string text, CancellationToken ct)
     {
@@ -103,13 +107,18 @@ public sealed class SendInputTextInserter : ITextInserter
         string.IsNullOrEmpty(text) ? Task.FromResult(true) : ReplaceAsync(target, 0, text, ct);
 
     /// <summary>
-    /// Sends all the backspaces in one batch, so a dropped foreground can never leave a word half
-    /// deleted, then lets the host apply them. False when the target lost the keyboard first.
+    /// Sends backspaces one per call, a moment apart, then lets the host apply them. A burst of
+    /// them sent in one call was seen to lose a key in Windows 11 Notepad, which left a character
+    /// the edit meant to remove. False when the target lost the keyboard on the way.
     /// </summary>
     private async Task<bool> SendBackspacesAsync(FocusedField target, int count, CancellationToken ct)
     {
         if (count <= 0) return true;
-        if (!Send(target, () => KeySender.SendBackspaces(count), "backspaces")) return false;
+        for (int i = 0; i < count; i++)
+        {
+            if (!Send(target, () => KeySender.SendBackspaces(1), "backspaces")) return false;
+            if (i < count - 1) await Task.Delay(BackspaceSpacingMs, ct).ConfigureAwait(false);
+        }
         await Task.Delay(DeleteSettleMs, ct).ConfigureAwait(false);
         return true;
     }
@@ -180,18 +189,18 @@ public sealed class SendInputTextInserter : ITextInserter
         if (string.IsNullOrEmpty(text)) return (await SendBackspacesAsync(target, backspaces, ct).ConfigureAwait(false), null);
         ct.ThrowIfCancellationRequested();
 
+        // The text itself is logged at Debug only, so the default log never holds it.
         bool typed = SyntheticKeys.CanType(text);
         _logger.LogInformation(
             "Inserter ({Path}) {Len} chars target.pid={Pid} target.proc={Proc}",
             typed ? "unicode" : "clipboard paste", text.Length, target.ProcessId, target.ProcessName);
+        _logger.LogDebug("Inserter text \"{Text}\" hex={Hex}", LogText.Escape(text), LogText.Hex(text));
 
-        // The deletes and the replacement go out in one SendInput batch. A key typed, or a
-        // foreground change, between separate sends could otherwise leave the word half deleted
-        // with the fix never inserted. Keys a host drops from a long batch are repaired from the
-        // field afterwards.
         if (typed)
-            return (Send(target, () => KeySender.SendReplacement(backspaces, text), "replacement"), null);
-
+        {
+            if (!await SendBackspacesAsync(target, backspaces, ct).ConfigureAwait(false)) return (false, null);
+            return (Send(target, () => KeySender.SendText(text), "text"), null);
+        }
         return await PasteAsync(target, backspaces, text, stillPlanned, ct).ConfigureAwait(false);
     }
 
@@ -316,8 +325,7 @@ public sealed class SendInputTextInserter : ITextInserter
     /// <summary>Sends one batch if the target still has the keyboard. False when it did not go out whole.</summary>
     private bool Send(FocusedField target, Func<bool> send, string what)
     {
-        if (!ForegroundTarget.CanEdit(target, _focus is null ? target : _focus.Refresh())
-            || !ForegroundTarget.Holds(target))
+        if (!ForegroundTarget.Holds(target))
         {
             _logger.LogInformation("Inserter stopped before {What}: the target field no longer has the keyboard.", what);
             return false;

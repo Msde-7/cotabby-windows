@@ -23,7 +23,6 @@ public partial class SettingsWindow : Window
     private readonly SettingsContext _context;
     private readonly List<PaneView> _panes = [];
     private readonly ScrollViewer _results = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-    private PaneView? _lastSelectedPane;
 
     public SettingsWindow(AppHost host)
     {
@@ -138,19 +137,10 @@ public partial class SettingsWindow : Window
     {
         var query = SearchBox.Text.Trim();
         bool searching = query.Length > 0;
-        if (searching)
-        {
-            _results.Content = Results(query);
-            _results.ScrollToTop();
-        }
+        if (searching) _results.Content = Results(query);
         _results.Visibility = Ui.Shown(searching);
         var selected = (NavList.SelectedItem as ListBoxItem)?.Tag as PaneView;
         foreach (var view in _panes) view.Visibility = Ui.Shown(!searching && view == selected);
-        if (!searching && selected is not null && selected != _lastSelectedPane)
-        {
-            selected.ScrollToTop();
-            _lastSelectedPane = selected;
-        }
         Title = selected is null || selected.Pane.Title == "Home" ? "Cotabby" : $"Cotabby \u2014 {selected.Pane.Title}";
     }
 

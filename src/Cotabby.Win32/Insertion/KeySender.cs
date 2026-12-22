@@ -22,9 +22,6 @@ public static class KeySender
 
     public static bool SendText(string text) => Send(SyntheticKeys.Text(HeldModifiers(), text));
 
-    public static bool SendReplacement(int count, string text) =>
-        Send(SyntheticKeys.Replace(HeldModifiers(), count, text));
-
     public static bool SendPaste() => Send(SyntheticKeys.Paste(HeldModifiers()));
 
     /// <inheritdoc cref="SyntheticKeys.MenuMask"/>

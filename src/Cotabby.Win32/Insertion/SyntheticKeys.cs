@@ -45,18 +45,20 @@ public static class SyntheticKeys
     public static bool HasLineBreak(string text) => text.AsSpan().IndexOfAny("\n\r\v\f\u0085\u2028\u2029") >= 0;
 
     /// <summary>Each UTF-16 unit as a Unicode key press, so surrogate pairs arrive intact.</summary>
-    public static List<SyntheticKey> Text(IEnumerable<ushort> heldModifiers, string text) =>
-        Replace(heldModifiers, 0, text);
+    public static List<SyntheticKey> Text(IEnumerable<ushort> heldModifiers, string text)
+    {
+        var held = heldModifiers.ToList();
+        var keys = Release(held);
+        foreach (char c in text)
+        {
+            keys.Add(new(0, c, KeyUp: false));
+            keys.Add(new(0, c, KeyUp: true));
+        }
+        PressAgain(keys, held);
+        return keys;
+    }
 
-    public static List<SyntheticKey> Backspaces(IEnumerable<ushort> heldModifiers, int count) =>
-        Replace(heldModifiers, count, string.Empty);
-
-    // Count deletes against the same host queue budget as Unicode presses.
-    public static bool CanBatchReplacement(int count, string text) =>
-        count > 0 && count <= MaxTypedChars - text.Length && !HasLineBreak(text);
-
-    /// <summary>Keep deletion, corrected text and trailing separator in one modifier cycle.</summary>
-    public static List<SyntheticKey> Replace(IEnumerable<ushort> heldModifiers, int count, string text)
+    public static List<SyntheticKey> Backspaces(IEnumerable<ushort> heldModifiers, int count)
     {
         var held = heldModifiers.ToList();
         var keys = Release(held);
@@ -64,11 +66,6 @@ public static class SyntheticKeys
         {
             keys.Add(SyntheticKey.Down(VkBackspace));
             keys.Add(SyntheticKey.Up(VkBackspace));
-        }
-        foreach (char c in text)
-        {
-            keys.Add(new(0, c, KeyUp: false));
-            keys.Add(new(0, c, KeyUp: true));
         }
         PressAgain(keys, held);
         return keys;

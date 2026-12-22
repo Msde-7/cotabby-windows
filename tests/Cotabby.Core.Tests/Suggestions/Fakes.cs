@@ -231,17 +231,10 @@ internal sealed class FakeFocus : IFocusTracker, ITextInserter
     /// <summary>When set, a read for the host's text layout throws it, as a host that stopped answering can.</summary>
     public Exception? HostTextReadFailure { get; set; }
 
-    public Action<FocusedField?>? AfterSnapshot { get; set; }
-
     public FocusedField? Refresh(bool readHostText = false)
     {
         Interlocked.Increment(ref _refreshes);
-        if (!readHostText)
-        {
-            var snapshot = Current;
-            AfterSnapshot?.Invoke(snapshot);
-            return snapshot;
-        }
+        if (!readHostText) return Current;
         if (HostTextReadFailure is { } failure) throw failure;
         Interlocked.Increment(ref _hostTextReads);
         return HostFontName is { } font ? Current! with { HostFontName = font } : Current;
@@ -324,12 +317,9 @@ internal sealed class FakeFocus : IFocusTracker, ITextInserter
         }
     }
 
-    public Action? BeforeReplace { get; set; }
-
     public Task<bool> ReplaceAsync(FocusedField target, int deleteCount, string text, CancellationToken ct)
     {
         if (IgnoresEdits) return Task.FromResult(true);
-        BeforeReplace?.Invoke();
         lock (_gate)
         {
             var updated = _field!.Text[..^deleteCount] + text;

@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using Cotabby.Core.Context;
-using Cotabby.Core.Correction;
 using Cotabby.Core.Input;
 using Cotabby.Core.Spelling;
 using Cotabby.Core.Suggestions;
@@ -25,8 +24,7 @@ public abstract class CoordinatorHarness : IAsyncDisposable
     protected bool BatterySaver { get; set; }
 
     protected CoordinatorHarness(
-        TypoCorrectionAdvisor? typos = null, IClipboardReader? clipboard = null, TimeProvider? clock = null,
-        ICorrectionAdvisor? corrections = null)
+        TypoCorrectionAdvisor? typos = null, IClipboardReader? clipboard = null, TimeProvider? clock = null)
     {
         Coordinator = new SuggestionCoordinator(
             Hook, Focus, Engine, Overlay, Focus,
@@ -35,8 +33,7 @@ public abstract class CoordinatorHarness : IAsyncDisposable
             batterySaverOn: () => BatterySaver,
             clock: clock,
             typos: typos,
-            clipboard: clipboard,
-            corrections: corrections);
+            clipboard: clipboard);
         Coordinator.Start();
         Focus.Focus(Fields.Text(""));
         Hook.HostReceives = ApplyKey;

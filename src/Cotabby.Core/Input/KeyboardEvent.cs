@@ -27,18 +27,6 @@ public sealed record KeyboardEvent
     /// <summary>True when the system generated this key down because the key is held.</summary>
     public bool IsRepeat { get; init; }
 
-    /// <summary>PC/AT set-1 scan code as reported by the low-level hook, or 0 for synthetic events.</summary>
-    public int ScanCode { get; init; }
-
-    /// <summary>True for extended keys, whose scan codes carry the E0 prefix.</summary>
-    public bool IsExtended { get; init; }
-
-    /// <summary>
-    /// <see cref="System.Diagnostics.Stopwatch.GetTimestamp"/> taken in the hook callback, used for
-    /// keystroke timing (rollover/mash detection). 0 for synthetic events.
-    /// </summary>
-    public long TimestampTicks { get; init; }
-
     /// <summary>
     /// True when the key was held back behind an edit and sent again. Handlers treat it as typed,
     /// since this is the first time they see it.

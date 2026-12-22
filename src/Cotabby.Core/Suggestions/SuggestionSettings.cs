@@ -1,4 +1,3 @@
-using Cotabby.Core.Correction;
 using Cotabby.Core.Input;
 using Cotabby.Core.Overlay;
 using Cotabby.Core.Spelling;
@@ -55,9 +54,6 @@ public sealed record SuggestionSettings
 
     public SuggestionDisplayMode DisplayMode { get; init; }
 
-    /// <summary>When off, skips ghost-text completions and prompt generation while keeping typo corrections active.</summary>
-    public bool CompletionsEnabled { get; init; } = true;
-
     /// <summary>When off, one word of the prediction shows at a time and the rest waits behind it.</summary>
     public bool ShowFollowingWords { get; init; } = true;
 
@@ -68,11 +64,8 @@ public sealed record SuggestionSettings
     public bool PredictAheadWhileTyping { get; init; } = true;
 
     public TypoGateSettings Typos { get; init; } = new(
-        SuppressCompletionsOnTypo: true, OfferTypoCorrections: true, AutomaticallyFixTypos: true);
+        SuppressCompletionsOnTypo: true, OfferTypoCorrections: true, AutomaticallyFixTypos: false);
     public IReadOnlyList<string> SpellingDictionaries { get; init; } = SpellingDictionaryCatalog.DefaultEnabledCodes;
-
-    /// <summary>Neural typo corrections and layout switching preferences.</summary>
-    public CorrectionSettings Corrections { get; init; } = CorrectionSettings.Default;
 
     public string UserName { get; init; } = "";
     public IReadOnlyList<string> Languages { get; init; } = LanguageCatalog.DefaultLanguages;

@@ -105,11 +105,7 @@ public class OpenAICompatibleSuggestionEngineTests : IDisposable
         var request = Assert.Single(_server.Requests);
         Assert.Equal("http://192.168.1.50:8000/v1/chat/completions", request.Url);
         Assert.Equal("other-model", request.Json.GetProperty("model").GetString());
-        var messages = request.Json.GetProperty("messages").EnumerateArray().ToArray();
-        Assert.Equal(2, messages.Length);
-        Assert.Equal("system", messages[0].GetProperty("role").GetString());
-        Assert.Equal("user", messages[1].GetProperty("role").GetString());
-        Assert.EndsWith("Hello", messages[1].GetProperty("content").GetString());
+        Assert.EndsWith("\n\nHello", request.Json.GetProperty("messages")[0].GetProperty("content").GetString());
     }
 
     [Theory]

@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using Cotabby.Core.Correction;
 using Cotabby.Core.Focus;
 using Cotabby.Core.Spelling;
 using Cotabby.Core.Support;
@@ -120,11 +119,10 @@ public sealed partial class SuggestionCoordinator
             });
             return null;
         }
-        // After Space the next letter can cancel a local fix before the completion timer fires.
-        // Run the normal field checks and correction first, but still debounce generation.
-        bool checkBeforeDebounce = wait.Typed == ' ' && settings.Typos.AutomaticallyFixTypos
-            && _corrections is not null && field is not null && EndsWithTyped(field.PrecedingText, ' ');
-        if (!checkBeforeDebounce) await WaitForQuietAsync(submittedAt, ct).ConfigureAwait(false);
+        // Whatever is left of the quiet time after a key, once the host has shown it. A key in
+        // the meantime cancels this work, so a fast typist still starts no generation per key.
+        var quiet = _work.Debounce - _clock.GetElapsedTime(submittedAt);
+        if (quiet > TimeSpan.Zero) await Task.Delay(quiet, _clock, ct).ConfigureAwait(false);
         RecordHistory(field);
         if (field is null)
         {
@@ -164,13 +162,7 @@ public sealed partial class SuggestionCoordinator
         }
 
         string preceding = field.PrecedingText;
-        if (await HandleCorrectionAsync(requestId, settings, field, sequence, ct).ConfigureAwait(false)) return null;
-        if (!settings.CompletionsEnabled)
-        {
-            _logger.LogDebug("Request {ReqId} skipped: writing completions are disabled.", requestId);
-            return null;
-        }
-        if (checkBeforeDebounce) await WaitForQuietAsync(submittedAt, ct).ConfigureAwait(false);
+        if (await HandleTypoAsync(requestId, settings, field, sequence, ct).ConfigureAwait(false)) return null;
         // A completion inside a token would duplicate or splice what follows the caret.
         if (!SuggestionRequestFactory.ShouldGenerate(preceding, field.TrailingText, settings.SuggestWithinWords))
         {
@@ -188,12 +180,6 @@ public sealed partial class SuggestionCoordinator
             return null;
         }
         return field;
-    }
-
-    private Task WaitForQuietAsync(long submittedAt, CancellationToken ct)
-    {
-        var remaining = _work.Debounce - _clock.GetElapsedTime(submittedAt);
-        return remaining > TimeSpan.Zero ? Task.Delay(remaining, _clock, ct) : Task.CompletedTask;
     }
 
     /// <summary>
@@ -402,44 +388,34 @@ public sealed partial class SuggestionCoordinator
             DebouncePolicy.Milliseconds(lastLatencyMs, settings.DebounceMs, settings.UsesEndpoint));
 
     /// <summary>
-    /// Runs the correction advisor on the word just committed. Returns true when the advice
+    /// Runs the typo gate on the word just committed. Returns true when the gate
     /// replaced the completion with a suppression, an offer or an automatic fix.
     /// </summary>
-    private async Task<bool> HandleCorrectionAsync(
+    private async Task<bool> HandleTypoAsync(
         string requestId, SuggestionSettings settings, FocusedField field, long sequence, CancellationToken ct)
     {
-        if (_corrections is null) return false;
+        if (_typos is null) return false;
         string preceding = field.PrecedingText;
-        var advice = _corrections.Advise(
-            preceding, settings.SpellingDictionaries, settings.Typos, settings.Corrections);
+        var advice = _typos.Advise(preceding, settings.SpellingDictionaries, settings.Typos);
         var decision = advice.Decision;
         switch (decision.Action)
         {
-            case CorrectionAction.Proceed:
+            case TypoGateAction.Proceed:
                 return false;
 
-            case CorrectionAction.ApplyCorrection when advice.Replacement is not null:
+            case TypoGateAction.ApplyCorrection when advice.Replacement is not null:
                 if (_lastAutoFixedText == preceding) return true;
                 // A key typed after this request was scheduled has a request of its own, which makes
                 // the fix. Marking the text here would make that request skip it as already done.
                 if (Interlocked.Read(ref _keySequence) != sequence) return true;
+                _lastAutoFixedText = preceding;
                 ct.ThrowIfCancellationRequested();
-                // Keep the next word behind the edit, just as for a Tab acceptance. Otherwise
-                // a letter arriving during the final field read can be deleted by the fix.
-                var hold = _hook.BeginHold();
-                try
-                {
-                    await ApplyCorrectionAsync(
-                        new TypoCorrection(decision.Word!, decision.CorrectedWord!), requiresTrailingSpace: true,
-                        offered: (field, preceding), keySequence: sequence).ConfigureAwait(false);
-                }
-                finally
-                {
-                    hold.Release();
-                }
+                await ApplyCorrectionAsync(
+                    new TypoCorrection(decision.Word!, decision.CorrectedWord!), requiresTrailingSpace: true,
+                    keySequence: sequence).ConfigureAwait(false);
                 return true;
 
-            case CorrectionAction.OfferCorrection:
+            case TypoGateAction.OfferCorrection:
                 var correction = new TypoCorrection(decision.Word!, decision.CorrectedWord!);
                 Post(() => Present(
                     requestId, new FinalCompletion(decision.CorrectedWord!), field, latencyMs: 0, sequence, ct, correction));

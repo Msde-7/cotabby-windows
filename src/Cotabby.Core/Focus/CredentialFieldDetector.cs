@@ -45,13 +45,11 @@ public static partial class CredentialFieldDetector
     private const int MaximumIdentifierLength = 64;
 
     public static bool IsCredentialField(FocusedField field) =>
-        IsCredentialField(field.IsTextFieldRole, field.Label, field.HelpText, field.AutomationId)
-        || (field.IsTextFieldRole && LooksLikeAddressEntry(field.Text));
-
-    /// <summary>Check field metadata before asking UI Automation for any text or value.</summary>
-    public static bool IsCredentialField(bool isTextFieldRole, string label, string helpText, string automationId) =>
-        isTextFieldRole && (LabelNamesCredential(label) || LabelNamesCredential(helpText)
-            || IdentifierNamesCredential(automationId));
+        field.IsTextFieldRole
+        && (LabelNamesCredential(field.Label)
+            || LabelNamesCredential(field.HelpText)
+            || IdentifierNamesCredential(field.AutomationId)
+            || LooksLikeAddressEntry(field.Text));
 
     /// <summary>True when the label holds a credential keyword and no word that makes it describe prose.</summary>
     private static bool LabelNamesCredential(string? label)

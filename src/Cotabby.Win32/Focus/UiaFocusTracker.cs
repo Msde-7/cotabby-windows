@@ -344,18 +344,15 @@ public sealed class UiaFocusTracker : IFocusTracker
             ? rawText as TextPattern
             : null;
         var caret = ReadCaretRange(textPattern);
+        // A secure field's text is never read, whatever marked it secure. Its caret still places the overlay.
+        var (text, caretOffset, hasSelection) = isSecure
+            ? (string.Empty, 0, false)
+            : ReadTextAndCaret(element, cached, textPattern, caret, fieldId);
         var caretRect = ReadCaretRect(caret);
         var fieldRect = ToScreenRect(info.BoundingRectangle);
         var ct = info.ControlType;
         bool editLike = ct == ControlType.Edit || ct == ControlType.ComboBox;
         bool singleLine = FieldShape.IsSingleLine(editLike, fieldRect, caretRect);
-        string automationId = info.AutomationId ?? string.Empty;
-        isSecure |= CredentialFieldDetector.IsCredentialField(
-            editLike && !IsMultiLineEdit(info, singleLine, string.Empty), label, helpText, automationId);
-        // A secure field's text is never read, whatever marked it secure. Its caret still places the overlay.
-        var (text, caretOffset, hasSelection) = isSecure
-            ? (string.Empty, 0, false)
-            : ReadTextAndCaret(element, cached, textPattern, caret, fieldId);
         // The font and line sample cost several more round trips, so only the snapshot a suggestion
         // is drawn from reads them.
         var styleCaret = readHostText && !hasSelection && !isSecure ? caret : null;
@@ -378,7 +375,7 @@ public sealed class UiaFocusTracker : IFocusTracker
             FieldId = fieldId,
             Label = label,
             HelpText = helpText,
-            AutomationId = automationId,
+            AutomationId = info.AutomationId ?? string.Empty,
             ClassName = info.ClassName ?? string.Empty,
             WindowTitle = NativeMethods.WindowTitle(NativeMethods.GetForegroundWindow()),
             AppDisplayName = names.Display,

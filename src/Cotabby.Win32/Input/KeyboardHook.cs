@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Cotabby.Core.Input;
 using Cotabby.Win32.Insertion;
@@ -363,9 +362,6 @@ public sealed class KeyboardHook : IKeyboardHook
                 Modifiers = key.Modifiers,
                 IsRepeat = isRepeat,
                 IsReplay = mark == InputMark.Replay,
-                ScanCode = (int)data.scanCode,
-                IsExtended = (data.flags & LLKHF_EXTENDED) != 0,
-                TimestampTicks = Stopwatch.GetTimestamp(),
             };
 
             var args = new KeyEventArgs(evt);

@@ -1,163 +1,235 @@
 <p align="center">
-  <img height="140" alt="Cotabby logo" src="docs/images/logo.png" />
+  <img height="150" alt="Cotabby logo" src="docs/images/logo.png" />
 </p>
 
 <h1 align="center">Cotabby for Windows</h1>
 
-<p align="center">Local neural typo correction and ghost-text autocomplete for Windows 10 and 11.</p>
+<p align="center"><em>Open-source, local-first AI autocomplete for Windows.</em></p>
 
 <p align="center">
-  <a href="https://github.com/pupontech/cotabby-windows/releases/latest"><img alt="Latest Release" src="https://img.shields.io/github/v/release/pupontech/cotabby-windows" /></a>
   <a href="LICENSE"><img alt="License AGPL v3" src="https://img.shields.io/badge/license-AGPL--3.0-blue.svg" /></a>
   <img alt="C#" src="https://img.shields.io/badge/C%23-.NET%209-512BD4?logo=dotnet&amp;logoColor=white" />
-  <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20x64-lightgrey" />
+  <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-lightgrey" />
 </p>
 
 <p align="center">
-  <sub>Maintained fork at <a href="https://github.com/pupontech/cotabby-windows">pupontech/cotabby-windows</a>, built on <a href="https://github.com/Msde-7/cotabby-windows">Msde-7/cotabby-windows</a> (the Windows port of <a href="https://github.com/FuJacob/cotabby">FuJacob/cotabby</a> for macOS).</sub>
+  <sub>A native Windows port of <a href="https://github.com/FuJacob/cotabby">Cotabby</a>, the macOS app by FuJacob and contributors. It follows upstream main as of October 2026 (8cdbea2).</sub>
 </p>
 
-Cotabby runs in your Windows system tray and works inside normal text fields across Notepad, browsers, Slack, Outlook, VS Code, and most other desktop apps. Everything runs locally on your PC by default, with no account and no telemetry.
+---
 
-## How it works
+## What It Does
 
-Typing goes through two separate stages, in order, and you can turn either one on or off on its own.
+Cotabby brings AI autocomplete to almost any text field on your PC. As you type, a gray suggestion appears right after your cursor. Press `Tab` to take it one word at a time, or just keep typing and it gets out of the way.
 
-1. **Neural typo correction runs first.** When you finish an English or Hebrew word, Cotabby checks it with small built-in offline neural models ported from [retype](https://github.com/uriva/retype). If the word is misspelled, Cotabby replaces it automatically after Space (or shows a green fix you accept with `Tab` if auto-fix is off). If the neural engine keeps the word as-is, Cotabby leaves it alone. The old dictionary/SymSpell autocorrect fallback is removed from typo correction.
-2. **Full autocomplete runs second.** Only after step 1 passes, Cotabby predicts the next words or sentence as gray ghost text using a local GGUF base model (or an optional OpenAI-compatible server you point it at). Press `Tab` to take one word, `` ` `` to take the whole suggestion, or keep typing to ignore it.
-
-Turn **Full autocomplete** off if you only want typo fixes. Cotabby unloads the local LLM from memory, skips loading it on startup, stops screen OCR, and leaves neural typo correction running on its own.
-
-<div align="center">
-
-| Both stages on | Neural typo correction only |
-|:---:|:---:|
-| <img src="docs/images/settings-writing.png" alt="Writing settings with both stages enabled" width="460" /> | <img src="docs/images/settings-writing-neural-only.png" alt="Writing settings in neural typo correction only mode" width="460" /> |
-
-</div>
-
-You can toggle either stage from **Settings -> Writing** or straight from the system tray menu.
+By default a small model runs on your own machine, so there is no account to create and nothing is sent anywhere. If you would rather use a server you run yourself, or a hosted one, an optional OpenAI-compatible engine can connect to it.
 
 <p align="center">
-  <img src="docs/images/tray-menu.png" alt="Cotabby system tray menu" width="231" />
-  &nbsp;&nbsp;&nbsp;&nbsp;
-  <img src="docs/images/settings-home.png" alt="Cotabby Home settings screen" width="560" />
+  <img width="720" alt="Settings home" src="docs/images/settings-home.png" />
 </p>
 
-## What this fork changes
+## Features
 
-This fork tracks `Msde-7/cotabby-windows` and adds a set of changes aimed at fast daily typing on Windows:
-
-- Built-in English and Hebrew neural typo engine (CharGRU, TypoMLP, ContextGRU/BPE, keyboard aligner, and skip-bigram index) ported from `retype` and wired as the only typo-correction engine, with no SymSpell autocorrect fallback.
-- Automatic English and Hebrew typo fixes enabled by default before completion, with short Windows replacements sent in a single batched `SendInput` call.
-- A separate **Full autocomplete** switch (`CompletionsEnabled`) in **Settings -> Writing** and the tray menu. Turning it off unloads the local completion model, stops screen OCR, skips completion prefetching and post-correction `Tab` capture, and greys out the completion-only settings below it.
-- Warm cream (light) and warm charcoal (dark) Settings theme with an orange `#DD6528` accent, a live summary row at the top of **Writing**, automatic scroll-to-top when switching panes, dimmed disabled rows, and working UI Automation `TogglePattern` support.
-- Four small dense base models added to the model picker (`SmolLM2 135M`, `Granite 4.0 350M`, `SmolLM2 360M`, `Qwen 2.5 0.5B`) alongside `Cotabby Nano`, `Mini`, `Base`, and `Pro`.
-- Chat-completions instructions sent as a system message on OpenAI-compatible endpoints to prevent prompt echoes, theme-matched wrapping suggestion cards, and a Win32 `PostThreadMessageW` fix for the keyboard hook watchdog.
-- Ready-to-run self-contained Windows x64 ZIP builds published by GitHub Actions, verified byte-for-byte with SHA-256 checksums.
-
-## Install
-
-Download the latest ZIP from [GitHub Releases](https://github.com/pupontech/cotabby-windows/releases/latest) (`Cotabby-win-x64-v*.zip`).
-
-1. Extract the ZIP into a new folder (for example `%LOCALAPPDATA%\Programs\Cotabby`).
-2. Keep the `runtimes\win-x64` folder next to `Cotabby.exe`. Don't move `Cotabby.exe` out on its own, because LLamaSharp loads its native CPU and Vulkan DLLs from there.
-3. Run `Cotabby.exe` as a standard user. You don't need administrator rights or a separate .NET install.
-
-Windows apps running as administrator (such as Task Manager or an admin terminal) block normal user processes from reading or typing into them, so Cotabby stays quiet there.
-
-Settings are stored in `%APPDATA%\Cotabby\settings.json`, downloaded GGUF models in `%LOCALAPPDATA%\Cotabby\models`, and logs in `%LOCALAPPDATA%\Cotabby\logs`.
-
-## Everyday controls and tools
-
-| Key | What it does |
-| --- | --- |
-| `Tab` | Accept the next word (or phrase in Phrase mode), or apply a green typo fix |
-| `` ` `` (backtick) | Accept the entire ghost-text suggestion |
-| `Esc`, `Enter`, or keep typing | Dismiss the suggestion |
-
-Every key can be rebound under **Settings -> Shortcuts**, with optional per-app overrides, double-tap `Tab` to accept the whole suggestion, and a global on/off shortcut.
-
-Cotabby also includes an inline emoji picker (type `:wave` and confirm with `Tab` or `:`) and `/` slash macros for quick math, unit and currency conversions, dates, and random values. Both follow your pause and blocked-app settings.
+- **Ghost-text autocomplete** in any field that Windows UI Automation can read. Notepad, browsers, Slack, Outlook, VS Code and most other apps work.
+- **Emoji autocomplete.** Type `:wave` and pick an emoji with `Tab`, the arrow keys or a closing colon.
+- **Inline macros.** Type `/` for quick math, unit and currency conversion, dates and random values.
+- **One-key autocorrect.** A misspelled word shows its fix in green, and a single keypress applies it.
+- **Prediction controls.** Choose how long suggestions are, whether they may finish a word you have started, and whether they may run onto the next line.
+- **Optional context.** Your name, your languages, a few notes about you, the app you are in, text you just copied and the text on screen around the field can each shape a suggestion, and each has its own switch.
+- **Streaming and input methods.** You can watch a suggestion appear word by word while it generates. Cotabby holds back while a Japanese, Chinese or Korean input method is composing.
+- **A suggestion that comes back.** Backspace over a typo, or retype what was suggested, and the earlier suggestion returns at once without asking the model again.
+- **Rebindable shortcuts** with per-app overrides, a double tap to accept everything, and a global on/off key.
+- **Pause when you want.** Pause for a while from the tray, turn Cotabby off in particular apps, or let battery saver or Energy Saver pause it for you.
 
 <div align="center">
 
-| Engine & Model | Appearance |
+|  |  |
 |:---:|:---:|
-| <img src="docs/images/settings-engine.png" alt="Engine and Model settings" width="450" /> | <img src="docs/images/settings-appearance.png" alt="Appearance settings" width="450" /> |
-
-| Shortcuts | Emoji picker |
-|:---:|:---:|
-| <img src="docs/images/settings-shortcuts.png" alt="Shortcut settings" width="450" /> | <img src="docs/images/emoji-picker.png" alt="Inline emoji picker" width="220" /> |
+| <img src="docs/images/settings-writing.png" alt="Writing settings" width="400" /> | <img src="docs/images/settings-appearance.png" alt="Appearance settings" width="400" /> |
+| <img src="docs/images/settings-shortcuts.png" alt="Shortcut settings" width="400" /> | <img src="docs/images/settings-engine.png" alt="Engine settings" width="400" /> |
 
 </div>
 
-## Models and engines
-
-Pick your completion backend under **Settings -> Engine & Model**. The neural typo models for English and Hebrew are already bundled inside the app (~9 MB total), so you only need a GGUF download or endpoint if you keep **Full autocomplete** turned on.
-
-The local engine runs GGUF *base* models through [llama.cpp](https://github.com/ggerganov/llama.cpp) using Vulkan on the GPU when available, falling back to CPU when needed. You can also drop any `.gguf` file into `%LOCALAPPDATA%\Cotabby\models` (or set `COTABBY_MODELS_DIR`), switch models automatically between battery and plugged-in power, or connect to an OpenAI-compatible server such as Ollama. API keys are encrypted with Windows DPAPI for your account.
-
-| Model | ID | File | Size | Context | Source |
-| --- | --- | --- | --- | --- | --- |
-| SmolLM2 135M | `smollm2-135m` | `SmolLM2-135M.Q8_0.gguf` | ~138 MB | 4096 | [Hugging Face](https://huggingface.co/mradermacher/SmolLM2-135M-GGUF) |
-| Granite 4.0 350M | `granite-4.0-350m` | `granite-4.0-350m-base-Q6_K.gguf` | ~279 MB | 4096 | [Hugging Face](https://huggingface.co/ibm-granite/granite-4.0-350m-base-GGUF) |
-| SmolLM2 360M | `smollm2-360m` | `SmolLM2-360M.Q6_K.gguf` | ~350 MB | 4096 | [Hugging Face](https://huggingface.co/mradermacher/SmolLM2-360M-GGUF) |
-| Qwen 2.5 0.5B | `qwen-2.5-0.5b` | `Qwen2.5-0.5B.Q4_K_M.gguf` | ~379 MB | 4096 | [Hugging Face](https://huggingface.co/mradermacher/Qwen2.5-0.5B-GGUF) |
-| Cotabby Nano | `tabby-2-nano` | `Qwen3.5-0.8B-Base.i1-Q6_K.gguf` | ~0.6 GB | 4096 | [Hugging Face](https://huggingface.co/mradermacher/Qwen3.5-0.8B-Base-i1-GGUF) |
-| Cotabby Mini (default) | `tabby-2-mini` | `Qwen3.5-2B-Base.i1-Q4_K_M.gguf` | ~1.3 GB | 4096 | [Hugging Face](https://huggingface.co/mradermacher/Qwen3.5-2B-Base-i1-GGUF) |
-| Cotabby Base | `tabby-2-base` | `gemma-4-E2B.i1-Q6_K.gguf` | ~3.9 GB | 4096 | [Hugging Face](https://huggingface.co/mradermacher/gemma-4-E2B-i1-GGUF) |
-| Cotabby Pro | `tabby-2-pro` | `gemma-4-E4B.i1-Q4_K_M.gguf` | ~5.3 GB | 4096 | [Hugging Face](https://huggingface.co/mradermacher/gemma-4-E4B-i1-GGUF) |
+<p align="center">
+  <img height="260" alt="First-run setup" src="docs/images/welcome.png" />
+  &nbsp;&nbsp;
+  <img height="110" alt="Emoji picker" src="docs/images/emoji-picker.png" />
+</p>
 
 ## Privacy
 
-- Inference stays local by default. The only network traffic on a local setup is downloading a model you explicitly pick.
-- No analytics, telemetry, or crash uploads exist anywhere in the app.
-- Password, sign-in, verification, and payment-identity fields are detected from field metadata before Cotabby reads any text, and left alone across completions, typo correction, and the emoji picker. Terminals are skipped by default too.
-- Screen context uses local Windows OCR in memory and discards pixels immediately. Turning **Full autocomplete** off stops screen OCR completely.
-- Clipboard content marked private by password managers is ignored, and pasting long completions restores your previous clipboard contents.
-- Standard logs record timings and counts without typed text. Text logging only turns on if you set `COTABBY_DEBUG_LOG=1` yourself.
-- Turning Cotabby off or pausing it stops focus tracking until you turn it back on.
+Privacy is the whole point, so the default engine keeps everything on your PC.
 
-## Building from source
+- The local engine runs entirely on your machine.
+- The optional OpenAI-compatible engine sends a bounded request only to the endpoint you set up. That endpoint can be on this PC, on your local network, or a public HTTPS service. Text after your cursor is never sent to it.
+- There are no analytics, no telemetry and no crash reports.
+- Screen context reads the window around the field with the Windows OCR engine on your PC. The pixels are thrown away once they are read, and nothing is saved. With an endpoint selected, only a short excerpt from just above the field is sent. Cotabby keeps its own suggestion out of screen capture, so it never reads itself back, and while screen context is on the suggestion also stays out of screenshots and screen shares.
+- Text that a password manager marks as private when you copy it is never used as context. When Cotabby pastes a long suggestion for you, it puts your clipboard back the way it was.
+- Cotabby stays out of password fields, sign-in and verification fields, and terminals. It recognizes password fields labelled in more than twenty languages.
+- A normal install never writes what you type to disk. The log keeps timings and counts. Verbose logging that includes text is something you turn on yourself with the `COTABBY_DEBUG_LOG=1` environment variable.
+- While Cotabby is turned off or paused, it stops watching which field has focus.
+- Apart from a configured endpoint, the network is only used to download models.
 
-You need Windows 10 (2004+) or Windows 11 on x64 and the [.NET 9 SDK](https://dotnet.microsoft.com/download).
+## Engines
+
+Pick the engine in Settings, under Engine & Model.
+
+- **Local model.** A small model you download once and run on your PC through [llama.cpp](https://github.com/ggerganov/llama.cpp). It uses your GPU through Vulkan when there is one, and falls back to the CPU when the GPU cannot hold the model.
+- **OpenAI-compatible.** A completion or chat endpoint you set up, such as a local Ollama server, another machine on your network, or a public HTTPS service. The API key is stored encrypted for your Windows account.
+
+| Model            | Size    | Good for                                                 |
+| ---------------- | ------- | -------------------------------------------------------- |
+| SmolLM2 135M     | ~138 MB | Tiniest dense base, instant on low-end CPUs and iGPUs    |
+| Granite 4.0 350M | ~279 MB | Ultra-light IBM dense base with full KV prefix reuse     |
+| SmolLM2 360M     | ~350 MB | Very small dense base, fast on CPU and integrated GPUs   |
+| Qwen 2.5 0.5B    | ~379 MB | Compact dense base with strong quality and prefix reuse  |
+| Cotabby Nano     | ~0.6 GB | Older or low-memory PCs                                  |
+| Cotabby Mini     | ~1.3 GB | A solid everyday balance, and the default                |
+| Cotabby Base     | ~3.9 GB | Higher-quality suggestions                               |
+| Cotabby Pro      | ~5.3 GB | The best quality, with 16 GB of memory                   |
+
+Cotabby can also switch between two local models depending on whether the PC is plugged in.
+
+<details>
+<summary><strong>Advanced</strong> model files, your own models, and how generation works</summary>
+
+<br />
+
+The local engine runs GGUF *base* models. Rather than prompting an instruction-tuned chat model, Cotabby treats the model as a plain text continuer and conditions it on your name, your languages and the context around the cursor. These are the same files the macOS app uses.
+
+| Model              | File                               | Source |
+| ------------------ | ---------------------------------- | ------ |
+| `smollm2-135m`     | `SmolLM2-135M.Q8_0.gguf`           | [Hugging Face](https://huggingface.co/mradermacher/SmolLM2-135M-GGUF) |
+| `granite-4.0-350m` | `granite-4.0-350m-base-Q6_K.gguf`  | [Hugging Face](https://huggingface.co/ibm-granite/granite-4.0-350m-base-GGUF) |
+| `smollm2-360m`     | `SmolLM2-360M.Q6_K.gguf`           | [Hugging Face](https://huggingface.co/mradermacher/SmolLM2-360M-GGUF) |
+| `qwen-2.5-0.5b`    | `Qwen2.5-0.5B.Q4_K_M.gguf`         | [Hugging Face](https://huggingface.co/mradermacher/Qwen2.5-0.5B-GGUF) |
+| `tabby-2-nano`     | `Qwen3.5-0.8B-Base.i1-Q6_K.gguf`   | [Hugging Face](https://huggingface.co/mradermacher/Qwen3.5-0.8B-Base-i1-GGUF) |
+| `tabby-2-mini`     | `Qwen3.5-2B-Base.i1-Q4_K_M.gguf`   | [Hugging Face](https://huggingface.co/mradermacher/Qwen3.5-2B-Base-i1-GGUF) |
+| `tabby-2-base`     | `gemma-4-E2B.i1-Q6_K.gguf`         | [Hugging Face](https://huggingface.co/mradermacher/gemma-4-E2B-i1-GGUF) |
+| `tabby-2-pro`      | `gemma-4-E4B.i1-Q4_K_M.gguf`       | [Hugging Face](https://huggingface.co/mradermacher/gemma-4-E4B-i1-GGUF) |
+
+Between keystrokes the model keeps the start of the prompt it has already read, so each new letter only costs the few tokens that changed. The Qwen models mix attention with a recurrent memory that cannot simply be rewound, so for them Cotabby saves a small checkpoint near the end of the prompt and restores it, the way upstream does. In a long document the prompt window moves in larger steps rather than one character at a time, which keeps that saved work useful as you type.
+
+**Bring your own model.** Drop any `.gguf` file into `%LOCALAPPDATA%\Cotabby\models` and it shows up in the model list. Base models work best. Set `COTABBY_MODELS_DIR` to keep models somewhere else.
+
+</details>
+
+## Using Cotabby
+
+Start typing in almost any text field. When a gray suggestion appears, you have three choices.
+
+| Key                    | What it does                                  |
+| ---------------------- | --------------------------------------------- |
+| `Tab`                  | Accept the next word, or the next phrase if you prefer that mode |
+| `` ` `` (backtick)     | Accept the whole suggestion                   |
+| `Esc`, `Enter`, or keep typing | Dismiss it                            |
+
+Every shortcut can be changed under Settings, Shortcuts. Cotabby lives in the system tray. Left click the icon to open Settings, and right click it to pause, switch models or quit.
+
+## Install
+
+There is no installer yet, so Cotabby runs from source. You need Windows 10 version 2004 or later on an x64 PC, and the [.NET 9 SDK](https://dotnet.microsoft.com/download).
 
 ```powershell
-git clone https://github.com/pupontech/cotabby-windows.git
+git clone https://github.com/Msde-7/cotabby-windows.git
 cd cotabby-windows
-dotnet restore Cotabby.sln
-dotnet test tests\Cotabby.Core.Tests\Cotabby.Core.Tests.csproj -c Release --no-restore
-dotnet test tests\Cotabby.Inference.Tests\Cotabby.Inference.Tests.csproj -c Release --no-restore
-dotnet build src\Cotabby.App\Cotabby.App.csproj -c Release --no-restore
+dotnet run --project src\Cotabby.App -c Release
 ```
 
-To package the folder-based self-contained release (do not publish as single-file, because LLamaSharp needs `runtimes\win-x64` intact):
+The first launch opens a short setup that helps you pick a model and downloads it.
+
+Cotabby asks for no special permissions. Reading the focused field, watching the keyboard and typing for you all work under a normal user account, so no administrator rights are needed. The one catch is that apps running as administrator, such as Task Manager, keep their text from normal processes, so Cotabby cannot suggest there.
+
+Settings live in `%APPDATA%\Cotabby\settings.json`, models in `%LOCALAPPDATA%\Cotabby\models`, and the log in `%LOCALAPPDATA%\Cotabby\logs`.
+
+## How the port maps to the macOS app
+
+| Concern                 | macOS                      | Windows                                   |
+| ----------------------- | -------------------------- | ----------------------------------------- |
+| UI                      | SwiftUI and AppKit         | WPF                                       |
+| Reading the focused field | Accessibility API        | UI Automation                             |
+| Global keyboard         | `CGEventTap`               | Low-level keyboard hook                   |
+| Inserting text          | `CGEvent`                  | `SendInput`, with a clipboard paste for long text |
+| Local inference         | llama.cpp with Metal       | llama.cpp with Vulkan through LLamaSharp  |
+| Spell checking          | `NSSpellChecker` and SymSpell | Windows spell checker and SymSpell     |
+| Secret storage          | Keychain                   | DPAPI                                     |
+| Menu bar                | `NSStatusItem`             | System tray                               |
+
+### Parity with upstream
+
+| Area | Status |
+| --- | --- |
+| Base-model prompt pipeline, token budgeting, token healing, decode stops | Ported |
+| Output cleanup, seam guard, live spacing, dismissal memory, local word endings | Ported |
+| One word at a time with the following words kept ready, and a pause matched to your typing rhythm | Ported |
+| Predict-ahead while typing, with the next suggestion prefetched as the current one runs out and started as soon as the last word is accepted | Ported |
+| Recent suggestions brought back after Backspace or retyping | Ported |
+| Word and phrase acceptance, CJK chunking, trailing space, double tap | Ported |
+| Which keys ask for a new suggestion, with Enter and most shortcuts dismissing it | Ported |
+| Rebindable shortcuts, per-app overrides, global toggle | Ported |
+| Inline ghost text over up to six rows, cut to one row when text follows, and a card under the caret otherwise | Ported |
+| Ghost text in the host's font and size, wrapped inside the field, with Electron editors woken | Ported |
+| Suggestions kept to the conversation they were made for, and refreshed when the text on screen changes | Ported |
+| Emoji picker with skin tone, gender, recents and popularity | Ported |
+| Slash macros | Ported |
+| Autocorrect with seven bundled dictionaries | Ported |
+| OpenAI-compatible endpoint engine, with streamed partial suggestions | Ported |
+| Clipboard, app and extended context | Ported |
+| Pause controls, per-app disable, battery saver and Energy Saver pause, terminal and sign-in exclusions | Ported |
+| Quiet while Gmail shows its own Smart Compose suggestion | Ported |
+| Power-based model switching, your own GGUF models | Ported |
+| Searchable settings, first-run setup, performance pane with live CPU, memory and GPU graphs | Ported |
+| Performance tracking toggle and recent request log | Ported |
+| Opt-in typing history with Cotypist import, encrypted with AES-GCM under a DPAPI key | Ported |
+| Screen context through OCR, with Windows.Media.Ocr in place of Vision | Ported |
+| Streaming partial suggestions on screen, next-word prefetch behind a word ending or a spelling fix | Ported |
+| Prompt prewarm when a field gains focus, and prompt checkpoints for hybrid models | Ported |
+| Holding back while an input method composes text | Ported. Windows keeps another app's composition private, so the hold follows the input method's mode and the keys each language commits with |
+| Apple Intelligence engine | Not applicable on Windows |
+| Field indicator, Hugging Face model browser, live preview field in Settings | Not ported yet |
+| Per-domain disable (a hidden option upstream), automatic updates (needs an installer) | Not ported |
+
+## Local Development
 
 ```powershell
-dotnet publish src\Cotabby.App\Cotabby.App.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -o artifacts\Cotabby-win-x64
+dotnet build Cotabby.sln
+dotnet test Cotabby.sln
 ```
 
-Repo layout:
-
-```text
+```
 src/
-  Cotabby.Core/        Pipeline logic, neural typo engine, prompt/output policies, emoji, macros.
-  Cotabby.Inference/   LLamaSharp runtime, OpenAI-compatible endpoint client, model downloader.
-  Cotabby.Win32/       UI Automation focus tracking, keyboard hook, batched SendInput insertion, DPAPI.
-  Cotabby.App/         WPF tray app, settings UI, ghost-text overlay, first-run welcome flow.
-tests/                 xUnit tests for Core and Inference/Win32.
-tools/                 Smoke tools and the retype model export scripts.
+  Cotabby.Core/        Pure logic. Suggestion pipeline, prompt and output policies, emoji, macros, spelling.
+  Cotabby.Inference/   The llama.cpp engine, the endpoint engine and model downloads.
+  Cotabby.Win32/       UI Automation, keyboard hook, text insertion, clipboard and other Windows interop.
+  Cotabby.App/         The WPF tray app, overlay, settings and first-run setup.
+tests/                 xUnit tests, most of them ported from upstream.
+tools/                 Smoke tools for checking the real thing by hand.
 ```
 
-See [PROJECT_HISTORY.md](PROJECT_HISTORY.md), [CHANGELOG.md](CHANGELOG.md), and [docs/retype-neural-correction-architecture.md](docs/retype-neural-correction-architecture.md) for provenance, release notes, and correction architecture details.
+`Cotabby.Core` has no Windows dependency, which is what keeps most of the behavior testable. Shared build settings live in `Directory.Build.props`, package versions in `Directory.Packages.props`, and warnings fail the build.
 
-## Acknowledgments and license
+A few tests need something the build machine may not have, so they are skipped unless you opt in. Set `COTABBY_TEST_MODEL_PATH` to a downloaded `.gguf` file to run the model-backed runtime tests on the CPU, and set `COTABBY_CLIPBOARD_TEST=1` to run the test that uses the real clipboard.
 
-- [Cotabby](https://github.com/FuJacob/cotabby) by FuJacob, jam-cai, and akramj13 for the original macOS app and suggestion pipeline.
-- [Msde-7/cotabby-windows](https://github.com/Msde-7/cotabby-windows) for the native Windows port.
-- [retype](https://github.com/uriva/retype) (MIT) and `wordfreq` for the English and Hebrew neural typo models and frequency lexicons.
-- [llama.cpp](https://github.com/ggerganov/llama.cpp) and [LLamaSharp](https://github.com/SciSharp/LLamaSharp) for local model inference.
-- [H.NotifyIcon](https://github.com/HavenDV/H.NotifyIcon) for the system tray integration, [GitHub gemoji](https://github.com/github/gemoji) for emoji data, and [SymSpell](https://github.com/wolfgarbe/SymSpell) for mid-word completion dictionaries.
+| Tool | What it checks |
+| --- | --- |
+| `tools\Cotabby.Tools.InferenceSmoke` | One generation with the downloaded model |
+| `tools\Cotabby.Tools.CoordinatorSmoke` | A typing session through the real pipeline, with a faked keyboard and field |
+| `tools\Cotabby.Tools.AppSmoke` | The running app against a real Notepad window. It types for you, so run it while the PC is idle |
 
-Licensed under [GNU AGPL v3.0](LICENSE). Third-party notices are in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+## Contributing
+
+Issues and pull requests are welcome. Behavior should match upstream unless Windows needs something different, and most tests are ported from upstream for exactly that reason, so a change that breaks one deserves a close look.
+
+## Acknowledgments
+
+- [Cotabby](https://github.com/FuJacob/cotabby) by FuJacob, jam-cai and akramj13. The design, the pipeline and most of the tests come from their work.
+- [llama.cpp](https://github.com/ggerganov/llama.cpp) and [LLamaSharp](https://github.com/SciSharp/LLamaSharp) for local inference.
+- [H.NotifyIcon](https://github.com/HavenDV/H.NotifyIcon) for the tray icon.
+- [GitHub gemoji](https://github.com/github/gemoji) and Hugging Face for the emoji data and the downloadable models.
+- [SymSpell](https://github.com/wolfgarbe/SymSpell) by Wolf Garbe for autocorrect. The frequency dictionaries come from [Google Ngrams](https://books.google.com/ngrams) and licensed SCOWL and Hunspell word lists.
+
+## License
+
+Cotabby for Windows is licensed under the [GNU Affero General Public License v3.0](LICENSE), the same license as upstream. You can use, study, change and share the app. If you distribute a modified version, or make one available to people over a network, you must provide its source code under the same license.
+
+Third-party dependencies, emoji data and downloadable model weights keep their own licenses. Bundled notices are reproduced in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).

@@ -3,7 +3,6 @@ using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
-using Cotabby.Core.Correction;
 using Cotabby.Core.Emoji;
 using Cotabby.Core.History;
 using Cotabby.Core.Input;
@@ -53,7 +52,6 @@ public sealed class AppSettings
     public string PluggedInModelId { get; set; } = "";
 
     // Writing
-    public bool CompletionsEnabled { get; set; } = true;
     public string UserName { get; set; } = "";
     public List<string> Languages { get; set; } = [.. LanguageCatalog.DefaultLanguages];
     public string CompletionLengthPreset { get; set; } = WordCountPreset.Default.Id;
@@ -73,11 +71,8 @@ public sealed class AppSettings
     // Corrections
     public bool SuppressCompletionsOnTypo { get; set; } = true;
     public bool OfferTypoCorrections { get; set; } = true;
-    public bool AutoFixTypos { get; set; } = true;
+    public bool AutoFixTypos { get; set; }
     public List<string> SpellingDictionaries { get; set; } = [.. SpellingDictionaryCatalog.DefaultEnabledCodes];
-    public bool NeuralCorrections { get; set; } = true;
-    public bool AutomaticLayoutSwitching { get; set; } = true;
-    public bool OfferLayoutSwitches { get; set; } = true;
 
     // Context
     public bool ClipboardContext { get; set; }
@@ -168,7 +163,6 @@ public sealed class AppSettings
         AcceptPunctuationWithWord = AcceptPunctuationWithWord,
         AddSpaceAfterAccept = AddSpaceAfterAccept,
         DisplayMode = DisplayMode,
-        CompletionsEnabled = CompletionsEnabled,
         SuggestWithinWords = SuggestWithinWords,
         PredictAheadWhileTyping = PredictAheadWhileTyping,
         ShowFollowingWords = ShowFollowingWords,
@@ -178,12 +172,6 @@ public sealed class AppSettings
             SuppressCompletionsOnTypo && OfferTypoCorrections,
             SuppressCompletionsOnTypo && OfferTypoCorrections && AutoFixTypos),
         SpellingDictionaries = SpellingDictionaryCatalog.Normalize(SpellingDictionaries),
-        Corrections = new CorrectionSettings
-        {
-            NeuralCorrections = NeuralCorrections,
-            AutomaticLayoutSwitching = AutomaticLayoutSwitching,
-            OfferLayoutSwitches = OfferLayoutSwitches,
-        },
         UserName = UserName,
         ExtendedContext = ExtendedContext,
         ClipboardContext = ClipboardContext,

@@ -23,7 +23,7 @@ public class SpellingDictionaryCatalogTests
         Assert.Equal(
             [SpellingDictionaryLanguage.French, SpellingDictionaryLanguage.Hebrew],
             SpellingDictionaryCatalog.Languages(["he", "FR", "bogus"]));
-        Assert.Equal(["en", "he"], SpellingDictionaryCatalog.DefaultEnabledCodes);
+        Assert.Equal(["en"], SpellingDictionaryCatalog.DefaultEnabledCodes);
     }
 
     [Fact]

@@ -44,24 +44,6 @@ public class SyntheticKeysTests
     }
 
     [Fact]
-    public void Replacement_DeletesThenTypesThroughTheSeparatorBeforeRestoringModifiers()
-    {
-        Assert.Equal(
-            [Up(LeftCtrl), Down(Backspace), Up(Backspace), Down(Backspace), Up(Backspace),
-             CharDown('\u05D0'), CharUp('\u05D0'), CharDown(' '), CharUp(' '), Restore(LeftCtrl)],
-            SyntheticKeys.Replace([LeftCtrl], 2, "\u05D0 "));
-    }
-
-    [Fact]
-    public void Replacement_RespectsTheCombinedBurstLimitAndLineBreaks()
-    {
-        Assert.True(SyntheticKeys.CanBatchReplacement(SyntheticKeys.MaxTypedChars - 4, "the "));
-        Assert.False(SyntheticKeys.CanBatchReplacement(SyntheticKeys.MaxTypedChars - 3, "the "));
-        Assert.False(SyntheticKeys.CanBatchReplacement(3, "the\r\n"));
-        Assert.False(SyntheticKeys.CanBatchReplacement(0, "the "));
-    }
-
-    [Fact]
     public void Backspaces_ReleaseHeldModifiersSoCtrlDoesNotDeleteAWord()
     {
         Assert.Equal(

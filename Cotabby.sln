@@ -27,8 +27,6 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Cotabby.Tools.CoordinatorSm
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Cotabby.Inference.Tests", "tests\Cotabby.Inference.Tests\Cotabby.Inference.Tests.csproj", "{E8671111-9DD6-47B7-9EF2-3DDFC867429C}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Cotabby.Tools.CorrectionBench", "tools\Cotabby.Tools.CorrectionBench\Cotabby.Tools.CorrectionBench.csproj", "{A5B6E39E-52EE-4A20-AD98-0A42A7A36FCF}"
-EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -147,18 +145,6 @@ Global
 		{E8671111-9DD6-47B7-9EF2-3DDFC867429C}.Release|x64.Build.0 = Release|Any CPU
 		{E8671111-9DD6-47B7-9EF2-3DDFC867429C}.Release|x86.ActiveCfg = Release|Any CPU
 		{E8671111-9DD6-47B7-9EF2-3DDFC867429C}.Release|x86.Build.0 = Release|Any CPU
-		{A5B6E39E-52EE-4A20-AD98-0A42A7A36FCF}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
-		{A5B6E39E-52EE-4A20-AD98-0A42A7A36FCF}.Debug|Any CPU.Build.0 = Debug|Any CPU
-		{A5B6E39E-52EE-4A20-AD98-0A42A7A36FCF}.Debug|x64.ActiveCfg = Debug|Any CPU
-		{A5B6E39E-52EE-4A20-AD98-0A42A7A36FCF}.Debug|x64.Build.0 = Debug|Any CPU
-		{A5B6E39E-52EE-4A20-AD98-0A42A7A36FCF}.Debug|x86.ActiveCfg = Debug|Any CPU
-		{A5B6E39E-52EE-4A20-AD98-0A42A7A36FCF}.Debug|x86.Build.0 = Debug|Any CPU
-		{A5B6E39E-52EE-4A20-AD98-0A42A7A36FCF}.Release|Any CPU.ActiveCfg = Release|Any CPU
-		{A5B6E39E-52EE-4A20-AD98-0A42A7A36FCF}.Release|Any CPU.Build.0 = Release|Any CPU
-		{A5B6E39E-52EE-4A20-AD98-0A42A7A36FCF}.Release|x64.ActiveCfg = Release|Any CPU
-		{A5B6E39E-52EE-4A20-AD98-0A42A7A36FCF}.Release|x64.Build.0 = Release|Any CPU
-		{A5B6E39E-52EE-4A20-AD98-0A42A7A36FCF}.Release|x86.ActiveCfg = Release|Any CPU
-		{A5B6E39E-52EE-4A20-AD98-0A42A7A36FCF}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -173,6 +159,5 @@ Global
 		{E4E2ACCA-5674-4AF1-8091-C0EC72290146} = {07C2787E-EAC7-C090-1BA3-A61EC2A24D84}
 		{4E022224-DD3D-4ED9-ADF1-816AABC50746} = {07C2787E-EAC7-C090-1BA3-A61EC2A24D84}
 		{E8671111-9DD6-47B7-9EF2-3DDFC867429C} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
-		{A5B6E39E-52EE-4A20-AD98-0A42A7A36FCF} = {07C2787E-EAC7-C090-1BA3-A61EC2A24D84}
 	EndGlobalSection
 EndGlobal

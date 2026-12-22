@@ -286,7 +286,7 @@ public sealed partial class SuggestionCoordinator
     {
         if (_screen is not { } screen) return;
         settings ??= _settings;
-        if (field is null || !settings.CompletionsEnabled || !settings.ScreenContext || field.IsSecure || !IsAvailableIn(field))
+        if (field is null || !settings.ScreenContext || field.IsSecure || !IsAvailableIn(field))
         {
             screen.Stop();
             return;

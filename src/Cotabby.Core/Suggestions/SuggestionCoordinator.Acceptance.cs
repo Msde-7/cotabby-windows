@@ -34,7 +34,7 @@ public sealed partial class SuggestionCoordinator
             ClearSession();
             // Keep the key for a moment so a quick second press accepts the next suggestion
             // instead of reaching the host as a Tab.
-            if (settings.CompletionsEnabled) OwnAcceptKeyBriefly(field);
+            OwnAcceptKeyBriefly(field);
             string offeredFor = _expectedPreceding;
             Chain(() => ApplyCorrectionAsync(correction, requiresTrailingSpace: false, (field, offeredFor), hold: hold));
             return;
@@ -239,8 +239,6 @@ public sealed partial class SuggestionCoordinator
                 _logger.LogInformation("The typo fix could not be applied.");
                 return;
             }
-            // A request cancelled by the next key, or a rejected edit, must not suppress a retry.
-            if (keySequence is not null) _lastAutoFixedText = field.PrecedingText;
             // The edit publishes asynchronously. Predicting before it lands could offer the same fix again.
             Post(() =>
             {
