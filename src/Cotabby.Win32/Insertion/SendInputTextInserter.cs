@@ -325,7 +325,8 @@ public sealed class SendInputTextInserter : ITextInserter
     /// <summary>Sends one batch if the target still has the keyboard. False when it did not go out whole.</summary>
     private bool Send(FocusedField target, Func<bool> send, string what)
     {
-        if (!ForegroundTarget.Holds(target))
+        if (!ForegroundTarget.CanEdit(target, _focus is null ? target : _focus.Refresh())
+            || !ForegroundTarget.Holds(target))
         {
             _logger.LogInformation("Inserter stopped before {What}: the target field no longer has the keyboard.", what);
             return false;
