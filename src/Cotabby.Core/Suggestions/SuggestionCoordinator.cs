@@ -259,6 +259,7 @@ public sealed partial class SuggestionCoordinator : IAsyncDisposable
             Post(() =>
             {
                 CancelSession("settings changed");
+                CancelPrewarm();
                 _closedField = null;
                 TrackScreen(_focus.Current, value);
             });

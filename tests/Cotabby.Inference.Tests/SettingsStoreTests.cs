@@ -18,6 +18,42 @@ public sealed class SettingsStoreTests : IDisposable
     }
 
     [Fact]
+    public void DefaultsEnableAutomaticEnglishAndHebrewCorrectionsAndRespectOptOut()
+    {
+        var settings = _store.Load();
+        var defaults = settings.ToSuggestionSettings();
+        Assert.True(defaults.Typos.AutomaticallyFixTypos);
+        Assert.True(defaults.RetypeEnabled);
+        Assert.Equal(["en", "he"], defaults.SpellingDictionaries);
+
+        settings.AutoFixTypos = false;
+        settings.SpellingDictionaries = ["en"];
+        _store.Save(settings);
+        var saved = _store.Load().ToSuggestionSettings();
+        Assert.False(saved.Typos.AutomaticallyFixTypos);
+        Assert.Equal(["en"], saved.SpellingDictionaries);
+    }
+
+    [Fact]
+    public void CompletionsEnabled_DefaultsTrueAndRoundTripsFalse()
+    {
+        var defaults = _store.Load();
+        Assert.True(defaults.CompletionsEnabled);
+        Assert.True(defaults.ToSuggestionSettings().CompletionsEnabled);
+
+        defaults.CompletionsEnabled = false;
+        _store.Save(defaults);
+        var saved = _store.Load();
+        Assert.False(saved.CompletionsEnabled);
+        Assert.False(saved.ToSuggestionSettings().CompletionsEnabled);
+        Assert.True(saved.ToSuggestionSettings().Typos.AutomaticallyFixTypos);
+        Assert.True(saved.ToSuggestionSettings().RetypeEnabled);
+
+        var legacy = SettingsStore.Parse("{}");
+        Assert.True(legacy.CompletionsEnabled);
+    }
+
+    [Fact]
     public void CorruptFile_IsBackedUpBeforeTheDefaultsLoad()
     {
         File.WriteAllText(_store.Path, "{ \"Enabled\": fal");

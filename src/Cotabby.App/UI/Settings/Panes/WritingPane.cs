@@ -30,7 +30,8 @@ internal static class WritingPane
         return new SettingsPane("Writing", "\uE70F", "Length, profile, and corrections",
             new SettingsCard("Features",
                 r.Toggle("Writing Completions",
-                    "Generate inline ghost-text completions as you type. Turn off to use typo and layout fixes only.",
+                    "Generate inline ghost-text completions as you type. Turn off to use typo and layout fixes only, "
+                    + "which also unloads the local model and stops reading the screen.",
                     s => s.CompletionsEnabled, (s, v) => s.CompletionsEnabled = v)
                     .Tagged("autocomplete completions ghost text inline writing"),
                 r.Toggle("Rust Retype Typo & Context Fixes",
@@ -112,20 +113,22 @@ internal static class WritingPane
                 r.Toggle("Hide Suggestions on Typo",
                     "Pauses normal completions when a finished word looks misspelled.",
                     s => s.SuppressCompletionsOnTypo, (s, v) => s.SuppressCompletionsOnTypo = v)
-                    .Tagged("misspell spelling suppress error mistake"),
+                    .Tagged("misspell spelling suppress error mistake")
+                    .EnabledWhen(s => s.RetypeEnabled),
                 r.Toggle("Offer Corrections on Typo",
                     "After you finish a word, shows a green replacement you can apply with your accept key.",
                     s => s.OfferTypoCorrections, (s, v) => s.OfferTypoCorrections = v)
                     .Tagged("correct fix spelling autocorrect spell check mistake rewrite")
-                    .EnabledWhen(s => s.SuppressCompletionsOnTypo),
+                    .EnabledWhen(s => s.RetypeEnabled && s.SuppressCompletionsOnTypo),
                 r.Toggle("Automatically Fix Typos",
                     "After you press Space, replaces a misspelled word without requiring your accept key.",
                     s => s.AutoFixTypos, (s, v) => s.AutoFixTypos = v)
                     .Tagged("automatic autocorrect spelling replace instant")
-                    .EnabledWhen(s => s.SuppressCompletionsOnTypo && s.OfferTypoCorrections),
+                    .EnabledWhen(s => s.RetypeEnabled && s.SuppressCompletionsOnTypo && s.OfferTypoCorrections),
                 r.Stacked("Spelling Dictionaries",
-                    "Choose which bundled dictionaries Cotabby may use for corrections. "
-                    + "With several enabled, Cotabby selects one from the surrounding text.",
+                    "Choose which bundled dictionaries Cotabby may use to check the words it suggests. "
+                    + "With several enabled, Cotabby selects one from the surrounding text. "
+                    + "They never change what you type.",
                     DictionaryChips(context))
                     .Tagged("dictionary language multilingual english german spanish french hebrew italian russian")),
             new SettingsCard("Context",
@@ -175,7 +178,7 @@ internal static class WritingPane
                 string label = language.DisplayName();
                 panel.Children.Add(Chips.Checkable(label, enabled.Contains(code), () => context.Change(s =>
                 {
-                    // Corrections need a dictionary, so the last one stays on.
+                    // The check needs a dictionary, so the last one stays on.
                     if (!s.SpellingDictionaries.Remove(code)) s.SpellingDictionaries.Add(code);
                     else if (s.SpellingDictionaries.Count == 0) s.SpellingDictionaries.Add(code);
                 })));

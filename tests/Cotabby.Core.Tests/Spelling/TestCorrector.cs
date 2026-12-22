@@ -7,6 +7,19 @@ internal static class TestCorrector
 {
     private static readonly TimeSpan LoadTimeout = TimeSpan.FromSeconds(60);
 
+    /// <summary>
+    /// One resolver for every test that types into a coordinator. It reads two bundled word lists
+    /// on first use, which on a busy PC takes longer than those tests wait for the overlay.
+    /// </summary>
+    public static SpellingLanguageResolver Languages { get; } = LoadedResolver();
+
+    private static SpellingLanguageResolver LoadedResolver()
+    {
+        var resolver = new SpellingLanguageResolver();
+        resolver.Resolve("hello", "hello", [SpellingDictionaryLanguage.English, SpellingDictionaryLanguage.Hebrew]);
+        return resolver;
+    }
+
     /// <summary>A corrector that can read the given dictionaries and has loaded none of them.</summary>
     public static SymSpellCorrector Cold(params (SpellingDictionaryLanguage Language, string Contents)[] dictionaries) =>
         Cold(cacheLimit: null, dictionaries);

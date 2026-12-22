@@ -10,7 +10,7 @@ public sealed class SuggestionCoordinatorWordEndingTests : CoordinatorHarness
 
     public SuggestionCoordinatorWordEndingTests()
         : base(new TypoCorrectionAdvisor(
-            TestCorrector.Loaded((SpellingDictionaryLanguage.English, Dictionary)), new SpellingLanguageResolver()))
+            TestCorrector.Loaded((SpellingDictionaryLanguage.English, Dictionary)), TestCorrector.Languages))
     {
     }
 

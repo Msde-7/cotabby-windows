@@ -54,7 +54,7 @@ public static class SpellingDictionaryCatalog
     public static IReadOnlyList<SpellingDictionaryLanguage> AllLanguages { get; } =
         Enum.GetValues<SpellingDictionaryLanguage>();
 
-    public static IReadOnlyList<string> DefaultEnabledCodes { get; } = [SpellingDictionaryLanguage.English.Code()];
+    public static IReadOnlyList<string> DefaultEnabledCodes { get; } = [SpellingDictionaryLanguage.English.Code(), SpellingDictionaryLanguage.Hebrew.Code()];
 
     /// <summary>Drops unknown and duplicate codes and returns the rest in catalog order.</summary>
     public static IReadOnlyList<string> Normalize(IEnumerable<string> codes) =>

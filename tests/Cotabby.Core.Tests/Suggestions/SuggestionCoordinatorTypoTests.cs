@@ -16,7 +16,7 @@ public sealed class SuggestionCoordinatorTypoTests : CoordinatorHarness
     private static TypoCorrectionAdvisor Advisor()
     {
         var corrector = TestCorrector.Loaded((SpellingDictionaryLanguage.English, Dictionary));
-        return new TypoCorrectionAdvisor(corrector, new SpellingLanguageResolver());
+        return new TypoCorrectionAdvisor(corrector, TestCorrector.Languages);
     }
 
     private static SuggestionSettings Typos(bool offer, bool autoFix) => SuggestionSettings.Default with
@@ -65,10 +65,24 @@ public sealed class SuggestionCoordinatorTypoTests : CoordinatorHarness
         Coordinator.Settings = Typos(offer: true, autoFix: true);
         Engine.Completion = _ => "";
 
-        Type("hello teh n");
+        // Advance the host between the initial snapshot and the final edit check. Typing
+        // the two keys in a loop can legitimately finish the correction before the 'n'.
+        Focus.Replace(Fields.Text("hello teh"));
+        Focus.AfterSnapshot = field =>
+        {
+            if (field?.Text != "hello teh ") return;
+            Focus.AfterSnapshot = null;
+            Focus.Append("n");
+        };
+        Type(" ");
 
         await Settled();
         Assert.Equal("hello teh n", Focus.Current!.Text);
+
+        // Once the user removes that letter, the previous skipped attempt must not
+        // count as a successful correction.
+        Hook.Hit(Keys.Special(KeyKind.Backspace));
+        await Eventually(() => Focus.Current!.Text == "hello the ", "the skipped typo can be retried");
     }
 
     [Fact]

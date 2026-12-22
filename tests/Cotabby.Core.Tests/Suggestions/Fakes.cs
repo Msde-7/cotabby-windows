@@ -231,10 +231,18 @@ internal sealed class FakeFocus : IFocusTracker, ITextInserter
     /// <summary>When set, a read for the host's text layout throws it, as a host that stopped answering can.</summary>
     public Exception? HostTextReadFailure { get; set; }
 
+    /// <summary>Runs after each plain read with what it returned, so a test can change the field between two reads.</summary>
+    public Action<FocusedField?>? AfterSnapshot { get; set; }
+
     public FocusedField? Refresh(bool readHostText = false)
     {
         Interlocked.Increment(ref _refreshes);
-        if (!readHostText) return Current;
+        if (!readHostText)
+        {
+            var snapshot = Current;
+            AfterSnapshot?.Invoke(snapshot);
+            return snapshot;
+        }
         if (HostTextReadFailure is { } failure) throw failure;
         Interlocked.Increment(ref _hostTextReads);
         return HostFontName is { } font ? Current! with { HostFontName = font } : Current;
@@ -317,9 +325,17 @@ internal sealed class FakeFocus : IFocusTracker, ITextInserter
         }
     }
 
+    /// <summary>Runs as a replacement starts, before it lands.</summary>
+    public Action? BeforeReplace { get; set; }
+
+    /// <summary>When true, replacements are rejected, as when the target lost the keyboard.</summary>
+    public bool RejectsReplacements { get; set; }
+
     public Task<bool> ReplaceAsync(FocusedField target, int deleteCount, string text, CancellationToken ct)
     {
+        if (RejectsReplacements) return Task.FromResult(false);
         if (IgnoresEdits) return Task.FromResult(true);
+        BeforeReplace?.Invoke();
         lock (_gate)
         {
             var updated = _field!.Text[..^deleteCount] + text;

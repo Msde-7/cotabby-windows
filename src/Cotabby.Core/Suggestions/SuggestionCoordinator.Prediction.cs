@@ -480,8 +480,7 @@ public sealed partial class SuggestionCoordinator
                 requiresTrailingSpace: true,
                 offered: (field, preceding),
                 keySequence: sequence,
-                switchToLayout: advice.SwitchToLayout,
-                plannedReplacement: advice.Replacement).ConfigureAwait(false);
+                switchToLayout: advice.SwitchToLayout).ConfigureAwait(false);
         }
         finally
         {

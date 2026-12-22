@@ -10,7 +10,7 @@ public sealed class CompletionFinalizerTests
         "ask 900\nabout 800\nit 700\nagain 600\nplease 500\nschedule 400\nscheduled 20\nthe 1000\n";
 
     private static readonly TypoCorrectionAdvisor Typos = new(
-        TestCorrector.Loaded((SpellingDictionaryLanguage.English, Dictionary)), new SpellingLanguageResolver());
+        TestCorrector.Loaded((SpellingDictionaryLanguage.English, Dictionary)), TestCorrector.Languages);
 
     private static FinalCompletion? Finalize(string completion, string preceding, string trailing = "") =>
         CompletionFinalizer.Finalize(

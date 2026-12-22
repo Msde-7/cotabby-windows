@@ -23,6 +23,12 @@ public sealed class NativeRetypeEngine : IRetypeEngine
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     };
 
+    /// <summary>
+    /// English shorthand the engine would otherwise rewrite: "tbh" and "sdk" are Hebrew words on
+    /// the other keyboard layout, and "otp" is one swap away from "top".
+    /// </summary>
+    private static readonly string[] Shorthand = ["tbh", "sdk", "otp"];
+
     private static readonly Lock LibraryLock = new();
     private static IntPtr _libraryHandle;
     private static CreateDelegate? _create;
@@ -61,7 +67,7 @@ public sealed class NativeRetypeEngine : IRetypeEngine
         ILogger? logger = null)
     {
         _modelsDir = modelsDir ?? DefaultModelsDirectory();
-        _ignoreWords = ignoreWords ?? [];
+        _ignoreWords = ignoreWords ?? Shorthand;
         _logger = logger ?? NullLogger.Instance;
     }
 

@@ -122,6 +122,29 @@ public class CurrentWordExtractorTests
         Assert.Null(TypoCorrectionReplacementPlanner.Plan("hi my nmae", "nmae", "name", requiresTrailingSpace: true));
     }
 
+    [Theory]
+    [InlineData("where ware you ", 9)]
+    [InlineData("ware you ", 9)]
+    [InlineData("where ware\u00A0you\u00A0", 9)]
+    [InlineData("where ware you, ", 10)]
+    public void ReplacementPlan_CoversTwoWordsWhenTheFixSpansThem(string preceding, int deletes)
+    {
+        var plan = TypoCorrectionReplacementPlanner.Plan(preceding, "ware you", "are you", requiresTrailingSpace: false);
+        Assert.Equal(deletes, plan!.Value.DeletingUtf16Count);
+        Assert.StartsWith("are you", plan.Value.ReplacementText);
+    }
+
+    [Theory]
+    [InlineData("software you ")]
+    [InlineData("where ware  you ")]
+    [InlineData("where ware you now ")]
+    [InlineData("where were you ")]
+    [InlineData("you ")]
+    public void ReplacementPlan_NeverReplacesTwoWordsThatAreNotThere(string preceding)
+    {
+        Assert.Null(TypoCorrectionReplacementPlanner.Plan(preceding, "ware you", "are you", requiresTrailingSpace: false));
+    }
+
     [Fact]
     public void TypoReplacement_PreservesPunctuationDelimiterWhenSpaceIsNotRequired()
     {

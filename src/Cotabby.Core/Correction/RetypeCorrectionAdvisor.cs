@@ -6,23 +6,27 @@ using Cotabby.Core.Support;
 namespace Cotabby.Core.Correction;
 
 /// <summary>
-/// Outcome of checking the text just before the caret with the Rust <c>retype</c> engine
-/// (and optional dictionary fallback for non-EN/HE languages).
+/// Outcome of checking the text just before the caret with the Rust <c>retype</c> engine.
 /// </summary>
 public readonly record struct RetypeAdvice(
     TypoGateDecision Decision,
     TypoCorrectionReplacement? Replacement = null,
-    string? SwitchToLayout = null);
+    string? SwitchToLayout = null)
+{
+    public static RetypeAdvice Proceed => new(TypoGateDecision.Proceed);
+}
 
 /// <summary>
 /// Adapts <see cref="IRetypeEngine"/> (Rust <c>uriva/retype</c> v0.3.4) to Cotabby's coordinator
 /// pipeline. Handles English/Hebrew minor typos, missing-space splits, space-shift merges,
 /// contextual real-word fixes, and optional automatic English/Hebrew keyboard layout switching.
 /// </summary>
-public sealed class RetypeCorrectionAdvisor(
-    IRetypeEngine engine,
-    IKeyboardLayoutService? layouts = null,
-    TypoCorrectionAdvisor? fallback = null)
+/// <remarks>
+/// The engine and <see cref="CommonMisspellings"/> are the only sources of typo fixes. A word they
+/// leave alone stays as typed. A dictionary is never asked, because it takes every name, brand,
+/// technical term and foreign word it does not list for a typo and rewrites it.
+/// </remarks>
+public sealed class RetypeCorrectionAdvisor(IRetypeEngine engine, IKeyboardLayoutService? layouts = null)
 {
     public bool IsReady => engine.IsReady;
 
@@ -31,31 +35,8 @@ public sealed class RetypeCorrectionAdvisor(
     /// </summary>
     public RetypeAdvice Advise(string precedingText, SuggestionSettings settings)
     {
-        if (settings.RetypeEnabled && engine.IsReady)
-        {
-            var retypeAdvice = AdviseWithRetype(precedingText, settings);
-            if (retypeAdvice.Decision.Action != TypoGateAction.Proceed)
-            {
-                return retypeAdvice;
-            }
-        }
-
-        if (fallback is not null && settings.Typos.SuppressCompletionsOnTypo)
-        {
-            var dict = fallback.Advise(precedingText, settings.SpellingDictionaries, settings.Typos);
-            if (dict.Decision.Action != TypoGateAction.Proceed)
-            {
-                return new RetypeAdvice(dict.Decision, dict.Replacement);
-            }
-        }
-
-        return new RetypeAdvice(TypoGateDecision.Proceed);
-    }
-
-    private RetypeAdvice AdviseWithRetype(string precedingText, SuggestionSettings settings)
-    {
-        var committed = CaretWordContext.CommittedWordIn(precedingText);
-        if (committed is not { } current) return new RetypeAdvice(TypoGateDecision.Proceed);
+        if (!settings.RetypeEnabled || !engine.IsReady) return RetypeAdvice.Proceed;
+        if (CaretWordContext.CommittedWordIn(precedingText) is not { } current) return RetypeAdvice.Proceed;
 
         int wordStart = precedingText.Length - current.Word.Length - current.Delimiter.Length;
         // Extract up to 6 preceding words on the same line for ContextGRU-LM & two-word fixes.
@@ -64,8 +45,8 @@ public sealed class RetypeCorrectionAdvisor(
 
         IReadOnlyList<string> enabledLayouts = ResolveEnabledLayouts(settings);
         bool allowSwitch = settings.AutoSwitchKeyboardLayout && enabledLayouts.Count >= 2 && trailingSpace;
-        bool allowTypos = settings.Typos.SuppressCompletionsOnTypo && settings.Typos.OfferTypoCorrections;
-        if (!allowSwitch && !allowTypos) return new RetypeAdvice(TypoGateDecision.Proceed);
+        bool allowTypos = settings.Typos.SuppressCompletionsOnTypo;
+        if (!allowSwitch && !allowTypos) return RetypeAdvice.Proceed;
 
         string? activeLayout = layouts?.GetActiveLayoutCode();
         var decision = engine.Evaluate(new RetypeEvaluationRequest
@@ -81,46 +62,42 @@ public sealed class RetypeCorrectionAdvisor(
             AllowLayoutSwitch = allowSwitch,
         });
 
-        if (decision.Action == RetypeAction.None || string.IsNullOrEmpty(decision.ToText))
+        if (decision.Action == RetypeAction.Switch && decision.ToText.Length > 0)
         {
-            return new RetypeAdvice(TypoGateDecision.Proceed);
+            return Plan(
+                TypoGateDecision.ApplyCorrection(current.Word, decision.ToText), precedingText, decision.ToLayout);
         }
 
-        if (decision.Action == RetypeAction.Switch)
+        string typo = current.Word;
+        string? corrected = null;
+        if (decision.Action == RetypeAction.Typo && decision.ToText.Length > 0)
         {
-            int deleteCount = current.Word.Length + current.Delimiter.Length;
-            string replacementText = decision.ToText + current.Delimiter;
-            var gateDecision = new TypoGateDecision(TypoGateAction.ApplyCorrection, current.Word, decision.ToText);
-            return new RetypeAdvice(
-                gateDecision,
-                new TypoCorrectionReplacement(deleteCount, replacementText),
-                SwitchToLayout: decision.ToLayout);
+            // A space-shift, merge or contextual fix covers the word before as well.
+            if (decision.ReplacesPrevWord && prevWord is not null) typo = prevWord + " " + current.Word;
+            corrected = decision.ToText;
         }
-
-        // Typo, missing-space, space-shift, or contextual fix.
-        string targetSpan = decision.ReplacesPrevWord && prevWord is not null
-            ? prevWord + " " + current.Word
-            : current.Word;
-        if (string.Equals(targetSpan, decision.ToText, StringComparison.Ordinal))
+        else if (allowTypos)
         {
-            return new RetypeAdvice(TypoGateDecision.Proceed);
+            corrected = CommonMisspellings.FixFor(current.Word);
         }
+        if (corrected is null || corrected == typo) return RetypeAdvice.Proceed;
 
-        int spanDelete = targetSpan.Length + current.Delimiter.Length;
-        // Verify the preceding text actually ends with the exact span we plan to delete.
-        string expectedSuffix = targetSpan + current.Delimiter;
-        if (!SuggestionSessionReconciler.SpaceNormalized(precedingText)
-                .EndsWith(SuggestionSessionReconciler.SpaceNormalized(expectedSuffix), StringComparison.Ordinal))
+        if (trailingSpace && settings.Typos.AutomaticallyFixTypos)
         {
-            return new RetypeAdvice(TypoGateDecision.Proceed);
+            return Plan(TypoGateDecision.ApplyCorrection(typo, corrected), precedingText);
         }
-
-        bool autoApply = trailingSpace && settings.Typos.AutomaticallyFixTypos;
-        var action = autoApply ? TypoGateAction.ApplyCorrection : TypoGateAction.OfferCorrection;
-        return new RetypeAdvice(
-            new TypoGateDecision(action, targetSpan, decision.ToText),
-            new TypoCorrectionReplacement(spanDelete, decision.ToText + current.Delimiter));
+        return settings.Typos.OfferTypoCorrections
+            ? Plan(TypoGateDecision.OfferCorrection(typo, corrected), precedingText)
+            : new RetypeAdvice(TypoGateDecision.Suppress);
     }
+
+    /// <summary>The advice with its edit, or nothing to do when the text does not end in the words to replace.</summary>
+    private static RetypeAdvice Plan(TypoGateDecision decision, string precedingText, string? switchToLayout = null) =>
+        TypoCorrectionReplacementPlanner.Plan(
+            precedingText, decision.Word!, decision.CorrectedWord!,
+            requiresTrailingSpace: decision.Action == TypoGateAction.ApplyCorrection) is { } replacement
+            ? new RetypeAdvice(decision, replacement, switchToLayout)
+            : RetypeAdvice.Proceed;
 
     internal static (string? PrevWord, IReadOnlyList<string> PrevContext) ExtractContext(
         string precedingText, int wordStart)

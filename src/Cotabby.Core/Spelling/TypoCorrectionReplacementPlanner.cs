@@ -1,3 +1,4 @@
+using Cotabby.Core.Suggestions;
 using Cotabby.Core.Support;
 
 namespace Cotabby.Core.Spelling;
@@ -16,13 +17,14 @@ public readonly record struct TypoCorrectionReplacement(int DeletingUtf16Count, 
 /// </summary>
 public static class TypoCorrectionReplacementPlanner
 {
+    /// <param name="expectedTypo">The word to replace, or the last two words for a fix that spans both.</param>
     public static TypoCorrectionReplacement? Plan(
         string precedingText, string expectedTypo, string correctedWord, bool requiresTrailingSpace)
     {
         var correction = correctedWord.Trim();
         if (correction.Length == 0 || correction == expectedTypo
             || CaretWordContext.CommittedWordIn(precedingText) is not { } live
-            || live.Word != expectedTypo
+            || !EndsWithTypo(precedingText[..^live.Delimiter.Length], live.Word, expectedTypo)
             || (requiresTrailingSpace && live.Delimiter != " "))
         {
             return null;
@@ -30,5 +32,21 @@ public static class TypoCorrectionReplacementPlanner
 
         return new TypoCorrectionReplacement(
             (expectedTypo + live.Delimiter).Length, correction + live.Delimiter);
+    }
+
+    /// <summary>
+    /// True when <paramref name="body"/> ends in exactly the typo. A typo of several words has to
+    /// start a word and end in the live one, so part of a longer word is never replaced.
+    /// </summary>
+    private static bool EndsWithTypo(string body, string liveWord, string typo)
+    {
+        if (liveWord == typo) return true;
+        if (!typo.EndsWith(" " + liveWord, StringComparison.Ordinal)
+            || !SuggestionSessionReconciler.SpaceNormalized(body).EndsWith(typo, StringComparison.Ordinal))
+        {
+            return false;
+        }
+        int start = body.Length - typo.Length;
+        return start == 0 || char.IsWhiteSpace(body[start - 1]);
     }
 }

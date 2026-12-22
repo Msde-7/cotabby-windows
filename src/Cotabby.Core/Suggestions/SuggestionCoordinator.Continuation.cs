@@ -22,7 +22,7 @@ public sealed partial class SuggestionCoordinator
     {
         CancelPrewarm();
         var settings = _settings;
-        if (Prewarm is not { } prewarm || field is null || settings.UsesEndpoint || !IsAvailableIn(field)
+        if (Prewarm is not { } prewarm || field is null || !settings.CompletionsEnabled || settings.UsesEndpoint || !IsAvailableIn(field)
             || field.IsSecure || field.ImeLanguageId != 0 || !_engine.IsReady
             || !SuggestionRequestFactory.ShouldGenerate(field.PrecedingText, field.TrailingText, settings.SuggestWithinWords))
         {
@@ -80,6 +80,7 @@ public sealed partial class SuggestionCoordinator
     {
         if (_sessionPrefetched || _sessionField is not { } offeredIn || session.IsExhausted || !_engine.IsReady) return;
         var settings = _settings;
+        if (!settings.CompletionsEnabled) return;
         if (ContinuationTarget(session, settings, atOffer) is not { } preceding) return;
         if (!SuggestionRequestFactory.ShouldGenerate(preceding, offeredIn.TrailingText, settings.SuggestWithinWords)) return;
         _sessionPrefetched = true;
@@ -94,7 +95,7 @@ public sealed partial class SuggestionCoordinator
     private void PrefetchAfterAccept(FocusedField offeredIn, string preceding, string requestId)
     {
         var settings = _settings;
-        if (!_engine.IsReady) return;
+        if (!settings.CompletionsEnabled || !_engine.IsReady) return;
         if (Volatile.Read(ref _prefetched) is { } running && running.FocusIdentity == FocusIdentity(offeredIn))
         {
             string target = SuggestionSessionReconciler.ComparisonNormalized(running.PrecedingText);
