@@ -7,6 +7,8 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Cotabby.Inference.Tests;
 
+// The downloader test points the models folder elsewhere, which every test in this collection shares.
+[Collection(ModelDirectoryCollection.Name)]
 public sealed class OpenAICompatibleSecurityTests
 {
     private sealed class RecordingCredentialStore(string? apiKey = "secret-token", string? approvedRecord = null)
