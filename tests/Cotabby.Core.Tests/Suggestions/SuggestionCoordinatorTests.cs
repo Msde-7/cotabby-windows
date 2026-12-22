@@ -181,7 +181,7 @@ public sealed class SuggestionCoordinatorTests : CoordinatorHarness
     }
 
     [Fact]
-    public async Task AcceptKeyPressedWhileTheContinuationLoads_IsQueuedForIt()
+    public async Task AcceptKeyPressedWhileTheContinuationLoads_IsSwallowedWithoutAcceptingUnseenText()
     {
         Engine.Completion = r => r.Prefix.EndsWith("hello") ? " world" : " again soon";
         Type("hello");
@@ -190,7 +190,25 @@ public sealed class SuggestionCoordinatorTests : CoordinatorHarness
         Assert.True(Hook.Press(Keys.Tab()));
         Assert.True(Hook.Press(Keys.Tab()), "the key stays owned while the continuation generates");
 
-        await Eventually(() => Focus.Insertions.SequenceEqual([" world", " again"]), "the queued accept lands");
+        await Shown(" again soon");
+        Assert.Equal([" world"], Focus.Insertions);
+
+        // Once the continuation is shown, the next press accepts it normally.
+        Assert.True(Hook.Press(Keys.Tab()));
+        await Eventually(() => Focus.Insertions.SequenceEqual([" world", " again"]), "the visible continuation accepts");
+    }
+
+    [Fact]
+    public async Task FullAccept_InsertsOnlyThePaintedHeadWhenOverlayTruncates()
+    {
+        Engine.Completion = _ => " world again and more";
+        Type("hello");
+        await Shown(" world again and more");
+        Overlay.TruncatedDisplayText = " world again";
+
+        Assert.True(Hook.Press(Keys.Special(KeyKind.Character, 0xC0))); // backtick = AcceptAll
+        await Eventually(() => Focus.Insertions.SequenceEqual([" world again"]), "only the painted head is inserted");
+        await Shown(" and more");
     }
 
     [Fact]
@@ -394,8 +412,9 @@ public sealed class SuggestionCoordinatorTests : CoordinatorHarness
     }
 
     [Fact]
-    public async Task BatterySaver_PausesSuggestionsUnlessOptedOut()
+    public async Task BatterySaver_PausesSuggestionsWhenEnabled()
     {
+        Coordinator.Settings = SuggestionSettings.Default with { PauseOnBatterySaver = true };
         BatterySaver = true;
         Type("hello");
         await StaysHidden();
@@ -543,6 +562,7 @@ public sealed class SuggestionCoordinatorTests : CoordinatorHarness
     [Fact]
     public async Task BatterySaverTurningOn_ClearsAVisibleSuggestion()
     {
+        Coordinator.Settings = SuggestionSettings.Default with { PauseOnBatterySaver = true };
         Type("hello");
         await Shown(" world again");
 
@@ -555,6 +575,7 @@ public sealed class SuggestionCoordinatorTests : CoordinatorHarness
     [Fact]
     public async Task BatterySaverTurningOff_PredictsWithoutAnotherKey()
     {
+        Coordinator.Settings = SuggestionSettings.Default with { PauseOnBatterySaver = true };
         BatterySaver = true;
         Type("hello");
         await StaysHidden();
@@ -583,6 +604,7 @@ public sealed class SuggestionCoordinatorTests : CoordinatorHarness
     [Fact]
     public async Task BatterySaverTurningOnDuringGeneration_DropsTheResult()
     {
+        Coordinator.Settings = SuggestionSettings.Default with { PauseOnBatterySaver = true };
         Engine.Completion = _ =>
         {
             BatterySaver = true;

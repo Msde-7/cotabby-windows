@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using Cotabby.Core.Models;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -9,6 +10,7 @@ namespace Cotabby.Inference.Tests;
 public sealed class ModelDownloaderTests : IDisposable
 {
     private static readonly byte[] Gguf = [.. "GGUF"u8, 1, 2, 3, 4, 5, 6, 7, 8];
+    private static readonly string GgufSha256 = Convert.ToHexStringLower(SHA256.HashData(Gguf));
 
     private readonly ModelDirectory _models = new();
     private readonly CotabbyModel _model = new()
@@ -17,6 +19,7 @@ public sealed class ModelDownloaderTests : IDisposable
         DisplayName = "test",
         DownloadUrl = "https://example.test/models/test.gguf",
         ApproxSizeBytes = Gguf.Length,
+        Sha256 = GgufSha256,
         ContextLength = 4096,
     };
 
@@ -116,8 +119,9 @@ public sealed class ModelDownloaderTests : IDisposable
 
     // A 64 byte model fetched over four connections of 16 bytes each.
     private static readonly byte[] Large = [.. "GGUF"u8, .. Enumerable.Range(0, 60).Select(i => (byte)i)];
+    private static readonly string LargeSha256 = Convert.ToHexStringLower(SHA256.HashData(Large));
 
-    private CotabbyModel LargeModel => _model with { ApproxSizeBytes = Large.Length };
+    private CotabbyModel LargeModel => _model with { ApproxSizeBytes = Large.Length, Sha256 = LargeSha256 };
 
     private static Task DownloadSegmented(Handler handler, CotabbyModel model, CancellationToken ct = default) =>
         new ModelDownloader(new HttpClient(handler), NullLogger<ModelDownloader>.Instance)

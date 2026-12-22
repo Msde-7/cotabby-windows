@@ -73,7 +73,10 @@ public sealed partial class SuggestionCoordinator
                  && _clock.GetTimestamp() < ownership.ExpiresAt)
         {
             args.Suppress = true;
-            Post(() => _queuedAccept = _ownership is not null);
+            Post(() =>
+            {
+                if (_ownership is not null) _heldPostExhaustionPress = true;
+            });
             return;
         }
 
@@ -320,14 +323,15 @@ public sealed partial class SuggestionCoordinator
         {
             _screenRegeneratedAt = Volatile.Read(ref _keySequence);
         }
-        // A quick second press after the last chunk still goes to the continuation asked for below.
+        // Keep the post-exhaustion Tab window alive across a screen refresh so a rapid press
+        // stays swallowed instead of moving focus out of the field.
         var ownership = _ownership;
-        bool queuedAccept = _queuedAccept;
+        bool heldPress = _heldPostExhaustionPress;
         CancelSession("the screen text changed", remember: false);
         if (ownership is { } owned && _clock.GetTimestamp() < owned.ExpiresAt)
         {
             _ownership = owned;
-            _queuedAccept = queuedAccept;
+            _heldPostExhaustionPress = heldPress;
         }
         CancelPrefetch();
         _anchors.Clear();

@@ -30,7 +30,7 @@ public sealed class AppSettings
     // General
     public bool Enabled { get; set; } = true;
     public PauseState? Pause { get; set; }
-    public bool PauseOnBatterySaver { get; set; } = true;
+    public bool PauseOnBatterySaver { get; set; } = false;
     public bool LaunchAtLogin { get; set; }
     public bool ShowFirstRunWelcome { get; set; } = true;
     public bool ShowTrayWordCount { get; set; } = true;

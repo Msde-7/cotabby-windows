@@ -15,7 +15,8 @@ namespace Cotabby.Core.Overlay;
 public static class GhostWrapBandPolicy
 {
     public readonly record struct Input(
-        ScreenRect Caret, ScreenRect Field, double? LineLeft, double WorkLeft, double WorkRight, double Scale = 1);
+        ScreenRect Caret, ScreenRect Field, double? LineLeft, double WorkLeft, double WorkRight, double Scale = 1,
+        double? WorkBottom = null);
 
     /// <summary>Padding assumed between a field's frame and its text when no line box says otherwise.</summary>
     public const double DefaultContentInset = 4;
@@ -27,6 +28,9 @@ public static class GhostWrapBandPolicy
 
     /// <summary>Fields narrower than this are not text containers worth wrapping inside.</summary>
     public const double MinimumContainerWidth = 40;
+
+    /// <summary>How far outside a field's side edges a caret may sit and still count as inside it.</summary>
+    public const double CaretEdgeTolerance = 4;
 
     public static (double Left, double Right) Band(Input input)
     {
@@ -47,6 +51,29 @@ public static class GhostWrapBandPolicy
         double bandLeft = Math.Min(Math.Max(left ?? input.Caret.X, screenLeft), screenRight);
         double bandRight = Math.Max(Math.Min(right ?? screenRight, screenRight), bandLeft + 1);
         return (bandLeft, bandRight);
+    }
+
+    /// <summary>
+    /// The lowest screen Y (top-down coordinates) a ghost row's box may reach: the field's own
+    /// bottom edge when its frame holds the caret, else the work area's bottom margin.
+    /// </summary>
+    public static double RowFloor(Input input)
+    {
+        double scale = input.Scale > 0 ? input.Scale : 1;
+        double screenFloor = (input.WorkBottom ?? double.PositiveInfinity) - ScreenMargin * scale;
+        var field = input.Field;
+        if (field.IsEmpty || field.Width <= MinimumContainerWidth * scale || field.Height < input.Caret.Height)
+        {
+            return screenFloor;
+        }
+        double midY = input.Caret.Y + input.Caret.Height / 2.0;
+        double midX = input.Caret.X + input.Caret.Width / 2.0;
+        double tol = CaretEdgeTolerance * scale;
+        if (midY < field.Y || midY > field.Bottom || midX < field.X - tol || midX > field.Right + tol)
+        {
+            return screenFloor;
+        }
+        return Math.Min(field.Bottom, screenFloor);
     }
 
     private static double ContentInset(double? lineLeft, double fieldLeft, double scale)

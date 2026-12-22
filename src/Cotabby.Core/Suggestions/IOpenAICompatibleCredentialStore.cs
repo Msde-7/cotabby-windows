@@ -9,4 +9,12 @@ public interface IOpenAICompatibleCredentialStore
     void SaveApiKey(string? apiKey);
 
     void DeleteApiKey();
+
+    /// <summary>
+    /// DPAPI-protected record of the server origin approved with Test Connection / Connect, or
+    /// null when no record has been written yet (#921).
+    /// </summary>
+    string? ReadApprovedOriginRecord() => null;
+
+    void SaveApprovedOriginRecord(string record) { }
 }

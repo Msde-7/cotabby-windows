@@ -95,7 +95,7 @@ public sealed class SuggestionCoordinatorTypoTests : CoordinatorHarness
     }
 
     [Fact]
-    public async Task AQuickSecondPressAfterACorrection_AcceptsTheNextSuggestion()
+    public async Task AQuickSecondPressAfterACorrection_IsSwallowedWithoutAcceptingUnseenContinuation()
     {
         Type("hello teh ");
         await Shown("the");
@@ -103,6 +103,11 @@ public sealed class SuggestionCoordinatorTypoTests : CoordinatorHarness
         Assert.True(Hook.Press(Keys.Tab()));
         Assert.True(Hook.Press(Keys.Tab()));
 
+        await Shown("world again");
+        Assert.Equal("hello the ", Focus.Current!.Text);
+
+        // Once the continuation is shown, the next press accepts it normally (#919).
+        Assert.True(Hook.Press(Keys.Tab()));
         await Eventually(() => Focus.Current!.Text == "hello the world", "the next word is accepted");
     }
 

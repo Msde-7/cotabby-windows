@@ -461,6 +461,7 @@ public sealed class TypingHistoryStore : ISuggestionHistoryProvider, ITypingHist
         int countBefore = _records.Count;
         if (_status != TypingHistoryStatus.Ready || !_preferences.IsRecording
             || field is null || field.IsSecure || IsTerminal(field)
+            || TypingHistoryDefaultExclusions.IsExcluded(field.ProcessName)
             || _preferences.ExcludedApps.Contains(field.ProcessName, StringComparer.OrdinalIgnoreCase))
         {
             FinishActiveRecording();
@@ -678,8 +679,8 @@ public sealed class TypingHistoryStore : ISuggestionHistoryProvider, ITypingHist
         RaiseChanged();
         try
         {
-            var imported = await Task.Run(async () =>
-                CotypistExportImporter.RecordsFromExport(await File.ReadAllBytesAsync(path).ConfigureAwait(false)))
+            var imported = await Task.Run(() =>
+                CotypistExportImporter.RecordsFromExport(CotypistExportImporter.ReadExport(path)))
                 .ConfigureAwait(false);
             lock (_lock)
             {

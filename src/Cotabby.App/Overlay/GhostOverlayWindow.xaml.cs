@@ -70,6 +70,9 @@ public partial class GhostOverlayWindow : Window, IOverlayPresenter
     private double _anchorScale = 1.0;
     private bool _rightToLeft;
     private bool _excludedFromCapture;
+    private string? _truncatedDisplayText;
+
+    public string? TruncatedDisplayText => _truncatedDisplayText;
 
     public GhostOverlayWindow()
     {
@@ -153,6 +156,7 @@ public partial class GhostOverlayWindow : Window, IOverlayPresenter
             return;
         }
         SetRows([""]);
+        _truncatedDisplayText = null;
         _stableCaretHeightPx = 0;
         Visibility = Visibility.Hidden;
     }
@@ -312,18 +316,30 @@ public partial class GhostOverlayWindow : Window, IOverlayPresenter
         double firstRowDip = (right - caretX - 1) / scale;
         double bandDip = (right - left) / scale;
         double indentDip = (caretX + 1 - left) / scale;
-        // A second row would cover the host's following lines, and a single-line field scrolls instead.
+        // A field with text after the caret or a single-line field offers one row only; a
+        // multi-row ghost stops at the field's bottom edge (GhostWrapBandPolicy.RowFloor).
         bool canWrap = !_rightToLeft && _field is { IsSingleLine: false, FieldRect.IsEmpty: false } field
             && string.IsNullOrWhiteSpace(field.TrailingText)
             && bandDip >= MinimumWrapWidthDip && indentDip >= 0 && indentDip < bandDip;
 
+        double rowHeightDip = Math.Max(anchor.Height / scale, GhostText.FontSize);
+        int? maxVisibleRows = null;
+        if (canWrap)
+        {
+            double floor = FloorFor(anchor, area, scale);
+            double rowHeightPx = rowHeightDip * scale;
+            double extraRoom = Math.Max(0, floor - anchor.Bottom);
+            maxVisibleRows = 1 + (int)Math.Floor(extraRoom / Math.Max(1, rowHeightPx));
+        }
+
         var layout = GhostRowLayout.Make(
-            new GhostRowLayout.Input(text, firstRowDip, canWrap ? bandDip : null, KeycapWidthDip(), _rightToLeft),
+            new GhostRowLayout.Input(
+                text, firstRowDip, canWrap ? bandDip : null, KeycapWidthDip(), _rightToLeft, maxVisibleRows),
             MeasureDip);
         if (layout is null) return false;
 
+        _truncatedDisplayText = layout.IsTruncated ? layout.VisibleText : null;
         bool wrapped = layout.Rows.Count > 1;
-        double rowHeightDip = Math.Max(anchor.Height / scale, GhostText.FontSize);
         SetRows(layout.Rows, wrapped ? indentDip : 0, rowHeightDip);
         TabKeycap.Visibility = layout.ShowsKeycap && !wrapped ? Visibility.Visible : Visibility.Collapsed;
         UpdateLayout();
@@ -340,6 +356,7 @@ public partial class GhostOverlayWindow : Window, IOverlayPresenter
 
     private void RenderCard(string text, ScreenRect area)
     {
+        _truncatedDisplayText = null;
         double scale = _anchorScale;
         double chrome = CardPadding.Left + CardPadding.Right + Card.BorderThickness.Left + Card.BorderThickness.Right;
         double available = (area.Width - 4) / scale - chrome - KeycapWidthDip();
@@ -435,7 +452,15 @@ public partial class GhostOverlayWindow : Window, IOverlayPresenter
         var field = _field;
         double? lineLeft = field is { CaretLineRect.IsEmpty: false } ? field.CaretLineRect.X : null;
         return GhostWrapBandPolicy.Band(new GhostWrapBandPolicy.Input(
-            anchor, field?.FieldRect ?? ScreenRect.Empty, lineLeft, area.X, area.Right, scale));
+            anchor, field?.FieldRect ?? ScreenRect.Empty, lineLeft, area.X, area.Right, scale, area.Bottom));
+    }
+
+    private double FloorFor(ScreenRect anchor, ScreenRect area, double scale)
+    {
+        var field = _field;
+        double? lineLeft = field is { CaretLineRect.IsEmpty: false } ? field.CaretLineRect.X : null;
+        return GhostWrapBandPolicy.RowFloor(new GhostWrapBandPolicy.Input(
+            anchor, field?.FieldRect ?? ScreenRect.Empty, lineLeft, area.X, area.Right, scale, area.Bottom));
     }
 
     private static Brush Frozen(Color color)

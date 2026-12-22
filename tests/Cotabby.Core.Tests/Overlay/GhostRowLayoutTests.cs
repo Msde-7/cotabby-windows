@@ -117,6 +117,53 @@ public sealed class GhostRowLayoutTests
 
     [Fact]
     public void EmptyText_HasNoLayout() => Assert.Null(Make(""));
+
+    [Fact]
+    public void RowsStopAtTheFieldBottom()
+    {
+        var layout = GhostRowLayout.Make(
+            new GhostRowLayout.Input("?\nHi, I am interested in this bag.", 300, 300, MaximumVisibleRows: 1),
+            Width)!;
+        Assert.Equal(["?"], layout.Rows);
+        Assert.True(layout.IsTruncated);
+        Assert.Equal("?", layout.VisibleText);
+    }
+
+    [Fact]
+    public void WrappedRowsStopAtTheFieldBottom()
+    {
+        var layout = GhostRowLayout.Make(
+            new GhostRowLayout.Input(Long, 100, 150, MaximumVisibleRows: 2),
+            Width)!;
+        Assert.Equal(2, layout.Rows.Count);
+        Assert.True(layout.IsTruncated);
+        Assert.False(layout.Rows[1].EndsWith(' '));
+        Assert.StartsWith(layout.VisibleText, Long);
+    }
+
+    [Fact]
+    public void EmptyCaretRowDoesNotStepBelowTheFieldBottom() =>
+        Assert.Null(GhostRowLayout.Make(
+            new GhostRowLayout.Input("alpha bravo", 5, 300, MaximumVisibleRows: 1),
+            Width));
+
+    [Fact]
+    public void RowFloor_UsesFieldBottomWhenCaretIsInside()
+    {
+        var caret = new ScreenRect(300, 210, 1, 18);
+        var field = new ScreenRect(100, 150, 500, 100); // bottom = 250
+        double floor = GhostWrapBandPolicy.RowFloor(new GhostWrapBandPolicy.Input(caret, field, null, 0, 1920, 1, 1080));
+        Assert.Equal(250, floor);
+    }
+
+    [Fact]
+    public void RowFloor_IgnoresFieldThatDoesNotHoldCaret()
+    {
+        var caret = new ScreenRect(300, 400, 1, 18);
+        var field = new ScreenRect(100, 150, 500, 100);
+        double floor = GhostWrapBandPolicy.RowFloor(new GhostWrapBandPolicy.Input(caret, field, null, 0, 1920, 1, 1080));
+        Assert.Equal(1080 - GhostWrapBandPolicy.ScreenMargin, floor);
+    }
 }
 
 public sealed class GhostCardPlacementTests

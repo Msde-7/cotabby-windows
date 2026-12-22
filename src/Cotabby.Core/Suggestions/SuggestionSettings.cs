@@ -23,7 +23,7 @@ public sealed record SuggestionSettings
 
     public bool Enabled { get; init; } = true;
     public PauseState? Pause { get; init; }
-    public bool PauseOnBatterySaver { get; init; } = true;
+    public bool PauseOnBatterySaver { get; init; } = false;
 
     /// <summary>Process names, without extension, where suggestions are off.</summary>
     public IReadOnlySet<string> BlockedApps { get; init; } =

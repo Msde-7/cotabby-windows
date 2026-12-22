@@ -84,7 +84,19 @@ internal sealed class EndpointSection
         {
             var settings = _context.Settings;
             useDefault.IsEnabled = settings.EndpointBaseUrl != OpenAICompatibleEndpointConfiguration.DefaultBaseUrl;
-            warning.Text = TryValidate(out var configuration, out var problem) ? configuration.PrivacyWarning ?? "" : problem;
+            if (!TryValidate(out var configuration, out var problem))
+            {
+                warning.Text = problem;
+            }
+            else if (!_context.Host.IsEndpointOriginApproved(configuration))
+            {
+                warning.Text = new OpenAICompatibleEndpointException(
+                    OpenAICompatibleEndpointError.UnapprovedServer, configuration.BaseUrl.AbsoluteUri).Message;
+            }
+            else
+            {
+                warning.Text = configuration.PrivacyWarning ?? "";
+            }
             warning.Visibility = Ui.Shown(warning.Text.Length > 0);
         });
 
@@ -157,6 +169,7 @@ internal sealed class EndpointSection
         }
         try
         {
+            _context.Host.ApproveEndpointOrigin(configuration);
             await _connection.RefreshAsync(configuration, ReadKey(), _closed.Token);
 
             // A refresh cancelled by closing the window, overtaken by a later test or made stale by

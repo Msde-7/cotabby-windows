@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
 
 namespace Cotabby.Inference.OpenAICompatible;
 
@@ -114,6 +116,8 @@ public sealed record OpenAICompatibleEndpointConfiguration
     public string? PrivacyWarning => HostScope switch
     {
         OpenAICompatibleHostScope.Loopback => null,
+        OpenAICompatibleHostScope.LocalNetwork when BaseUrl.Scheme == "http" =>
+            "Cotabby will send typed text, any enabled context, and your API key, if you entered one, to this server on your local network without encryption.",
         OpenAICompatibleHostScope.LocalNetwork =>
             "Cotabby will send typed text and any enabled context to this server on your local network.",
         _ => "This server is outside your PC. Typed text and any enabled context will leave your device.",
@@ -138,16 +142,31 @@ public sealed record OpenAICompatibleEndpointConfiguration
                 : OpenAICompatibleHostScope.PublicInternet;
         }
 
+        if (TryParseIpv6Bytes(host) is { } bytes)
+        {
+            if (IPAddress.IsLoopback(new IPAddress(bytes))) return OpenAICompatibleHostScope.Loopback;
+            // fc00::/7 (unique local) and fe80::/10 (link local).
+            if ((bytes[0] & 0xFE) == 0xFC || (bytes[0] == 0xFE && (bytes[1] & 0xC0) == 0x80))
+            {
+                return OpenAICompatibleHostScope.LocalNetwork;
+            }
+            return OpenAICompatibleHostScope.PublicInternet;
+        }
+
         // A single-label DNS name is not proof of LAN scope because DNS may resolve it publicly.
-        // The private IPv6 prefixes only mean something on an address, which always has a colon.
-        // Without that check a public name such as fdic.gov would pass as local.
-        bool privateIpv6 = host.Contains(':')
-            && (host.StartsWith("fc", StringComparison.Ordinal)
-                || host.StartsWith("fd", StringComparison.Ordinal)
-                || (host.StartsWith("fe", StringComparison.Ordinal) && host.Length > 2 && "89ab".Contains(host[2])));
-        return host.EndsWith(".local", StringComparison.Ordinal) || privateIpv6
+        return host.EndsWith(".local", StringComparison.Ordinal)
             ? OpenAICompatibleHostScope.LocalNetwork
             : OpenAICompatibleHostScope.PublicInternet;
+    }
+
+    private static byte[]? TryParseIpv6Bytes(string host)
+    {
+        if (!host.Contains(':')) return null;
+        int zone = host.IndexOf('%');
+        string addr = zone >= 0 ? host[..zone] : host;
+        return IPAddress.TryParse(addr, out var ip) && ip.AddressFamily == AddressFamily.InterNetworkV6
+            ? ip.GetAddressBytes()
+            : null;
     }
 
     private static int[]? Ipv4Octets(string host)
@@ -172,20 +191,25 @@ public enum OpenAICompatibleEndpointError
     InvalidBaseUrl,
     InsecurePublicHttp,
     EmptyModelName,
+    UnapprovedServer,
 }
 
 /// <summary>A configuration problem the user can fix in Settings. The message is user-facing.</summary>
-public sealed class OpenAICompatibleEndpointException(OpenAICompatibleEndpointError error)
-    : Exception(Describe(error))
+public sealed class OpenAICompatibleEndpointException(OpenAICompatibleEndpointError error, string? detail = null)
+    : Exception(Describe(error, detail))
 {
     public OpenAICompatibleEndpointError Error { get; } = error;
 
-    private static string Describe(OpenAICompatibleEndpointError error) => error switch
+    private static string Describe(OpenAICompatibleEndpointError error, string? detail) => error switch
     {
         OpenAICompatibleEndpointError.InvalidBaseUrl =>
             "Enter an HTTP or HTTPS base URL without credentials, a query, or a fragment.",
         OpenAICompatibleEndpointError.InsecurePublicHttp =>
             "Public endpoints must use HTTPS. HTTP is limited to this PC or the local network.",
+        OpenAICompatibleEndpointError.UnapprovedServer =>
+            detail is { Length: > 0 }
+                ? $"Press Test Connection to confirm {detail} before Cotabby sends it any text."
+                : "Press Test Connection to confirm this server before Cotabby sends it any text.",
         _ => "Choose or enter a model before generating suggestions.",
     };
 }

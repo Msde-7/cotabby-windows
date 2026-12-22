@@ -23,12 +23,35 @@ public static class TypingHistoryScrubber
         @"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)", RegexOptions.CultureInvariant);
 
     /// <summary>
-    /// Known credential prefixes followed by a run of key characters: OpenAI and Anthropic sk-,
-    /// GitHub tokens, Slack tokens and AWS access key ids.
+    /// Known credential prefixes followed by a run of key characters: OpenAI/Anthropic sk-,
+    /// GitHub, GitLab, Slack, AWS, Google, Hugging Face, npm, PyPI, Shopify, and Stripe tokens.
     /// </summary>
     private static readonly Regex PrefixedCredential = new(
         @"\b(sk-[A-Za-z0-9_\-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}"
-        + @"|xox[abprs]-[A-Za-z0-9\-]{10,}|AKIA[0-9A-Z]{16})", RegexOptions.CultureInvariant);
+        + @"|glpat-[A-Za-z0-9_\-]{20,}|xox[abprs]-[A-Za-z0-9\-]{10,}|xapp-[A-Za-z0-9\-]{10,}"
+        + @"|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}\b|AIza[0-9A-Za-z_\-]{35}|hf_[A-Za-z0-9]{30,}"
+        + @"|npm_[A-Za-z0-9]{36}|pypi-AgE[A-Za-z0-9_\-]{16,}|shp(?:at|ca|pa|ss)_[A-Fa-f0-9]{32}"
+        + @"|[rs]k_(?:live|test)_[A-Za-z0-9]{16,})",
+        RegexOptions.CultureInvariant);
+
+    /// <summary>US Social Security numbers in written form (dashes required).</summary>
+    private static readonly Regex SocialSecurityNumber = new(
+        @"\b\d{3}-\d{2}-\d{4}\b", RegexOptions.CultureInvariant);
+
+    /// <summary>A secret written next to its label ("password: ...", "DB_PASSWORD=...", '"token": "..."').</summary>
+    private static readonly Regex LabelledSecret = new(
+        @"(?<![A-Za-z0-9])(?:pass(?:word|wd|code|phrase)|pwd|secret|client[_-]?secret|secret[_-]?key"
+        + @"|(?:access|refresh|auth|api|bearer)?[_-]?token|api[_-]?key|private[_-]?key)"
+        + @"[""']?[ \t]*[:=][ \t]*(""[^""\n]*""|'[^'\n]*'|[^\s""']+)",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+    /// <summary>A labelled one-time or verification code ("OTP 123456", "code: 123456", "PIN: 4821").</summary>
+    private static readonly Regex LabelledCode = new(
+        @"(?<![A-Za-z0-9])(?:(?:otp|totp|2fa|mfa|one[- ]time (?:pass)?code|one[- ]time password"
+        + @"|verification code|security code|confirmation code|login code|sign[- ]in code"
+        + @"|auth(?:entication)? code)(?:[ \t]+code)?(?:[ \t]+is|[ \t]*[:=#-])?"
+        + @"|(?:code|pin)[ \t]*(?:[:=]|is\b))[ \t]*(\d{3}[ -]\d{3}|\d{3,8})\b",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
     /// <summary>
     /// Card-number-length digit runs, 13 to 19 digits optionally grouped by single spaces or dashes.
@@ -75,14 +98,26 @@ public static class TypingHistoryScrubber
     private static (string Text, int Boundary) Redact(string text, int boundary)
     {
         var result = (Text: text, Boundary: boundary);
-        foreach (var expression in new[] { PrivateKeyBlock, PrefixedCredential, LongDigitRun })
+        foreach (var expression in new[] { PrivateKeyBlock, PrefixedCredential, LongDigitRun, SocialSecurityNumber })
         {
-            result = ReplaceMatches(expression, result.Text, result.Boundary, _ => Redaction);
+            result = ReplaceMatches(expression, result.Text, result.Boundary, static (_, _) => Redaction);
+        }
+        foreach (var expression in new[] { LabelledSecret, LabelledCode })
+        {
+            result = ReplaceMatches(expression, result.Text, result.Boundary, RedactingValue);
         }
         // Long all-letter runs are real words in agglutinative languages and German compounds.
         // Only runs carrying digits look like generated secrets.
-        return ReplaceMatches(LongMixedToken, result.Text, result.Boundary, token =>
+        return ReplaceMatches(LongMixedToken, result.Text, result.Boundary, static (_, token) =>
             token.Any(char.IsDigit) && token.Any(char.IsLetter) ? Redaction : token);
+    }
+
+    private static string RedactingValue(Match match, string token)
+    {
+        var value = match.Groups[1];
+        if (!value.Success) return Redaction;
+        int localStart = value.Index - match.Index;
+        return string.Concat(token.AsSpan(0, localStart), Redaction, token.AsSpan(localStart + value.Length));
     }
 
     /// <summary>
@@ -91,7 +126,7 @@ public static class TypingHistoryScrubber
     /// it keeps its place.
     /// </summary>
     private static (string Text, int Boundary) ReplaceMatches(
-        Regex expression, string text, int boundary, Func<string, string> transform)
+        Regex expression, string text, int boundary, Func<Match, string, string> transform)
     {
         var output = new StringBuilder(text.Length);
         int? mappedBoundary = null;
@@ -99,7 +134,7 @@ public static class TypingHistoryScrubber
         foreach (Match match in expression.Matches(text))
         {
             string token = match.Value;
-            string replacement = transform(token);
+            string replacement = transform(match, token);
             int unchangedLength = match.Index - cursor;
             if (mappedBoundary is null && boundary < match.Index + match.Length)
             {

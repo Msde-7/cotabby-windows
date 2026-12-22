@@ -85,6 +85,12 @@ public sealed class AppHost : IAsyncDisposable
     public EmojiPickerController EmojiPicker { get; }
     public OpenAICompatibleApiClient EndpointClient { get; }
     public IOpenAICompatibleCredentialStore EndpointCredentials { get; }
+
+    public void ApproveEndpointOrigin(OpenAICompatibleEndpointConfiguration configuration) =>
+        _endpoint.ApproveOrigin(configuration);
+
+    public bool IsEndpointOriginApproved(OpenAICompatibleEndpointConfiguration configuration) =>
+        _endpoint.IsOriginApproved(configuration);
     public TypingHistoryStore TypingHistory { get; }
     public RequestLog RequestLog { get; } = new(System.IO.Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Cotabby", "request-log.json"));
@@ -178,7 +184,9 @@ public sealed class AppHost : IAsyncDisposable
 
         _endpoint = new OpenAICompatibleSuggestionEngine(
             EndpointClient, EndpointCredentials, Settings.EndpointSettings,
-            loggers.CreateLogger<OpenAICompatibleSuggestionEngine>());
+            loggers.CreateLogger<OpenAICompatibleSuggestionEngine>(),
+            requireApprovedOrigin: true);
+        _endpoint.RestoreApprovedOrigin(Settings.EndpointSettings, Settings.Engine == EngineKind.Endpoint);
         var llama = new LlamaSuggestionEngine(Runtime, loggers.CreateLogger<LlamaSuggestionEngine>());
         _router = new SuggestionEngineRouter(llama, _endpoint)
         {

@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
@@ -25,6 +27,9 @@ public sealed class OpenAICompatibleClientException : Exception
 
     public static OpenAICompatibleClientException StreamError(string message) =>
         new($"The endpoint reported an error: {message}");
+
+    public static OpenAICompatibleClientException RedirectRefused(int statusCode) =>
+        new($"The endpoint redirected to a different server (HTTP {statusCode}). Cotabby does not follow redirects to other servers; enter the final address as the Server URL.");
 }
 
 /// <summary>Stateless HTTP boundary for OpenAI-compatible servers.</summary>
@@ -35,12 +40,24 @@ public sealed class OpenAICompatibleApiClient : IDisposable
     /// <summary>Longest silence tolerated from a generation or preload request.</summary>
     public static readonly TimeSpan GenerationTimeout = TimeSpan.FromSeconds(120);
 
-    private readonly HttpClient _http;
+    private const int MaxSameOriginRedirects = 5;
 
-    public OpenAICompatibleApiClient(HttpMessageHandler? handler = null)
+    private readonly HttpClient _http;
+    private readonly TimeSpan _partialUpdateInterval;
+
+    public OpenAICompatibleApiClient(HttpMessageHandler? handler = null, TimeSpan? partialUpdateInterval = null)
     {
+        // Ephemeral handler: no cookies, no automatic cross-origin redirects (#929).
         // Each request carries its own timeout, so the client-wide 100 second default must not win.
-        _http = new HttpClient(handler ?? new SocketsHttpHandler()) { Timeout = Timeout.InfiniteTimeSpan };
+        _http = new HttpClient(handler ?? new SocketsHttpHandler
+        {
+            UseCookies = false,
+            AllowAutoRedirect = false,
+        })
+        { Timeout = Timeout.InfiniteTimeSpan };
+        // Default zero when an explicit test handler is injected so existing unit tests see every chunk.
+        _partialUpdateInterval = partialUpdateInterval
+            ?? (handler is null ? OpenAICompatiblePartialThrottle.DefaultInterval : TimeSpan.Zero);
     }
 
     public void Dispose() => _http.Dispose();
@@ -122,38 +139,96 @@ public sealed class OpenAICompatibleApiClient : IDisposable
         };
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
 
+        var limits = OpenAICompatibleStreamLimits.ForRequest(options.MaxPredictionTokens);
+        var started = Stopwatch.GetTimestamp();
+
         return await SendAsync(request, apiKey, GenerationTimeout, async (response, timeout) =>
         {
-            var stream = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
-            using var reader = new StreamReader(stream, Encoding.UTF8);
+            await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
             var accumulated = new StringBuilder();
             var assembler = new OpenAICompatibleSseAssembler(mode);
+            var splitter = new OpenAICompatibleSseLineSplitter(limits.MaxLineBytes, limits.MaxResponseBytes);
+            var budget = new OpenAICompatibleStreamBudget(limits);
+            var throttle = new OpenAICompatiblePartialThrottle(_partialUpdateInterval);
             var sawEvent = false;
-            string? line;
-            do
+            var buffer = new byte[4096];
+
+            while (true)
             {
-                // The end of the stream is passed on as null, so a last event without its blank line still counts.
-                line = await reader.ReadLineAsync(timeout.Token).ConfigureAwait(false);
-                if (line is not null) timeout.CancelAfter(GenerationTimeout);
-                if (assembler.Next(line) is not { } sseEvent) continue;
-                switch (sseEvent.Kind)
+                int read = await stream.ReadAsync(buffer, timeout.Token).ConfigureAwait(false);
+                budget.CheckElapsed(Stopwatch.GetElapsedTime(started));
+                if (read == 0) break;
+                timeout.CancelAfter(GenerationTimeout);
+
+                for (int i = 0; i < read; i++)
                 {
-                    case OpenAICompatibleSseEventKind.Done:
+                    if (splitter.Append(buffer[i]) is not { } line) continue;
+                    if (ProcessLine(line, assembler, budget, throttle, accumulated, started, onPartialRawText, ref sawEvent))
+                    {
                         return accumulated.ToString();
-                    case OpenAICompatibleSseEventKind.Text:
-                        sawEvent = true;
-                        accumulated.Append(sseEvent.Value);
-                        onPartialRawText?.Invoke(accumulated.ToString());
-                        break;
-                    case OpenAICompatibleSseEventKind.Error:
-                        throw OpenAICompatibleClientException.StreamError(sseEvent.Value!);
+                    }
                 }
             }
-            while (line is not null);
+
+            if (splitter.Finish() is { } tail
+                && ProcessLine(tail, assembler, budget, throttle, accumulated, started, onPartialRawText, ref sawEvent))
+            {
+                return accumulated.ToString();
+            }
+            // Pass null at end of stream so a last event without its trailing blank line still counts.
+            if (assembler.Next(null) is { } finalEvent
+                && HandleSseEvent(finalEvent, budget, throttle, accumulated, started, onPartialRawText, ref sawEvent))
+            {
+                return accumulated.ToString();
+            }
 
             // A stream that closes without [DONE] still produced a usable answer.
             return sawEvent ? accumulated.ToString() : throw OpenAICompatibleClientException.MalformedResponse();
         }, ct).ConfigureAwait(false);
+    }
+
+    private static bool ProcessLine(
+        string line,
+        OpenAICompatibleSseAssembler assembler,
+        OpenAICompatibleStreamBudget budget,
+        OpenAICompatiblePartialThrottle throttle,
+        StringBuilder accumulated,
+        long started,
+        Action<string>? onPartialRawText,
+        ref bool sawEvent)
+    {
+        budget.CheckElapsed(Stopwatch.GetElapsedTime(started));
+        return assembler.Next(line) is { } sseEvent
+            && HandleSseEvent(sseEvent, budget, throttle, accumulated, started, onPartialRawText, ref sawEvent);
+    }
+
+    private static bool HandleSseEvent(
+        OpenAICompatibleSseEvent sseEvent,
+        OpenAICompatibleStreamBudget budget,
+        OpenAICompatiblePartialThrottle throttle,
+        StringBuilder accumulated,
+        long started,
+        Action<string>? onPartialRawText,
+        ref bool sawEvent)
+    {
+        switch (sseEvent.Kind)
+        {
+            case OpenAICompatibleSseEventKind.Done:
+                return true;
+            case OpenAICompatibleSseEventKind.Text:
+                sawEvent = true;
+                budget.Spend(sseEvent.Value!);
+                accumulated.Append(sseEvent.Value);
+                if (onPartialRawText is not null && throttle.ShouldEmit(Stopwatch.GetElapsedTime(started)))
+                {
+                    onPartialRawText(accumulated.ToString());
+                }
+                return false;
+            case OpenAICompatibleSseEventKind.Error:
+                throw OpenAICompatibleClientException.StreamError(sseEvent.Value!);
+            default:
+                return false;
+        }
     }
 
     // The shared prompt is a base-model continuation that ends at the caret. Chat models often
@@ -201,15 +276,76 @@ public sealed class OpenAICompatibleApiClient : IDisposable
         timeout.CancelAfter(idleTimeout);
         try
         {
-            using var response = await _http
-                .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token)
-                .ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode)
+            var originalUrl = request.RequestUri!;
+            byte[]? bodyBytes = request.Content is not null
+                ? await request.Content.ReadAsByteArrayAsync(timeout.Token).ConfigureAwait(false)
+                : null;
+            var bodyContentType = request.Content?.Headers.ContentType;
+            var acceptHeaders = request.Headers.Accept.ToList();
+
+            var current = request;
+            HttpResponseMessage? response = null;
+            try
             {
-                string? detail = await ReadErrorDetailAsync(response, apiKey, timeout.Token).ConfigureAwait(false);
-                throw OpenAICompatibleClientException.Server((int)response.StatusCode, detail);
+                for (int hop = 0; ; hop++)
+                {
+                    response = await _http
+                        .SendAsync(current, HttpCompletionOption.ResponseHeadersRead, timeout.Token)
+                        .ConfigureAwait(false);
+
+                    int code = (int)response.StatusCode;
+                    if (code is >= 300 and < 400)
+                    {
+                        var location = response.Headers.Location;
+                        Uri? nextUri = location is null
+                            ? null
+                            : location.IsAbsoluteUri
+                                ? location
+                                : new Uri(current.RequestUri!, location);
+                        if (hop >= MaxSameOriginRedirects
+                            || !OpenAICompatibleRedirectPolicy.AllowsRedirect(originalUrl, nextUri))
+                        {
+                            throw OpenAICompatibleClientException.RedirectRefused(code);
+                        }
+
+                        var nextMethod = response.StatusCode is HttpStatusCode.SeeOther
+                            || (response.StatusCode is HttpStatusCode.MovedPermanently or HttpStatusCode.Found
+                                && current.Method == HttpMethod.Post)
+                            ? HttpMethod.Get
+                            : current.Method;
+                        response.Dispose();
+                        response = null;
+                        if (!ReferenceEquals(current, request)) current.Dispose();
+
+                        current = new HttpRequestMessage(nextMethod, nextUri);
+                        if (apiKey?.Trim() is { Length: > 0 } k)
+                        {
+                            current.Headers.Authorization = new AuthenticationHeaderValue("Bearer", k);
+                        }
+                        foreach (var accept in acceptHeaders) current.Headers.Accept.Add(accept);
+                        if (bodyBytes is not null && nextMethod != HttpMethod.Get)
+                        {
+                            var content = new ByteArrayContent(bodyBytes);
+                            if (bodyContentType is not null) content.Headers.ContentType = bodyContentType;
+                            current.Content = content;
+                        }
+                        continue;
+                    }
+                    break;
+                }
+
+                if (!response.IsSuccessStatusCode)
+                {
+                    string? detail = await ReadErrorDetailAsync(response, apiKey, timeout.Token).ConfigureAwait(false);
+                    throw OpenAICompatibleClientException.Server((int)response.StatusCode, detail);
+                }
+                return await read(response, timeout).ConfigureAwait(false);
             }
-            return await read(response, timeout).ConfigureAwait(false);
+            finally
+            {
+                response?.Dispose();
+                if (!ReferenceEquals(current, request)) current.Dispose();
+            }
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {

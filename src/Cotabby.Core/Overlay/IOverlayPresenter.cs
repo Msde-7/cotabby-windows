@@ -17,6 +17,13 @@ public interface IOverlayPresenter
     /// <summary>Update the visible text in place without moving the anchor.</summary>
     void Update(string text);
 
+    /// <summary>
+    /// The head of the visible suggestion actually painted when the inline ghost stopped short of
+    /// all of it (single-line host or field bottom edge), or null when every character is shown
+    /// or nothing is visible.
+    /// </summary>
+    string? TruncatedDisplayText => null;
+
     /// <summary>Hide the overlay if visible.</summary>
     void Hide();
 }

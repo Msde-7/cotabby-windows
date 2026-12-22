@@ -25,25 +25,83 @@ public sealed class OpenAICompatibleSuggestionEngine : ISuggestionEngine
     private readonly OpenAICompatibleApiClient _client;
     private readonly IOpenAICompatibleCredentialStore _credentials;
     private readonly ILogger<OpenAICompatibleSuggestionEngine> _logger;
+    private readonly bool _requireApprovedOrigin;
     private readonly OllamaPreloadWorkController _preloads = new();
     private volatile Endpoint _endpoint;
+    private OpenAICompatibleOriginApproval _originApproval = OpenAICompatibleOriginApproval.NothingApproved;
 
     public OpenAICompatibleSuggestionEngine(
         OpenAICompatibleApiClient client,
         IOpenAICompatibleCredentialStore credentials,
         OpenAICompatibleEndpointSettings settings,
-        ILogger<OpenAICompatibleSuggestionEngine> logger)
+        ILogger<OpenAICompatibleSuggestionEngine> logger,
+        bool requireApprovedOrigin = false)
     {
         _client = client;
         _credentials = credentials;
         _logger = logger;
+        _requireApprovedOrigin = requireApprovedOrigin;
         _endpoint = Endpoint.Resolve(settings);
     }
+
+    /// <summary>Loads or adopts (once on upgrade) the DPAPI-stored approved server origin (#921).</summary>
+    public void RestoreApprovedOrigin(OpenAICompatibleEndpointSettings settings, bool endpointEngineSelected)
+    {
+        string? stored = null;
+        try
+        {
+            stored = _credentials.ReadApprovedOriginRecord();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not read approved endpoint origin; requiring re-confirmation.");
+        }
+        var approval = OpenAICompatibleOriginApprovalPolicy.ResolveStartup(
+            stored, endpointEngineSelected, settings, out bool shouldPersist);
+        _originApproval = approval;
+        if (shouldPersist)
+        {
+            try
+            {
+                _credentials.SaveApprovedOriginRecord(approval.Record);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Could not persist approved endpoint origin.");
+            }
+        }
+    }
+
+    /// <summary>Records <paramref name="configuration"/>'s server origin as user-approved (#921).</summary>
+    public void ApproveOrigin(OpenAICompatibleEndpointConfiguration configuration)
+    {
+        if (OpenAICompatibleEndpointOrigin.TryCreate(configuration.BaseUrl) is not { } origin) return;
+        var approval = OpenAICompatibleOriginApproval.Approved(origin);
+        _credentials.SaveApprovedOriginRecord(approval.Record);
+        _originApproval = approval;
+    }
+
+    /// <summary>Clears any approved server origin (e.g. during settings reset).</summary>
+    public void ClearApprovedOrigin()
+    {
+        _originApproval = OpenAICompatibleOriginApproval.NothingApproved;
+        try
+        {
+            _credentials.SaveApprovedOriginRecord(OpenAICompatibleOriginApproval.NothingApproved.Record);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not clear approved endpoint origin.");
+        }
+    }
+
+    public bool IsOriginApproved(OpenAICompatibleEndpointConfiguration configuration) =>
+        !_requireApprovedOrigin || OpenAICompatibleOriginApprovalPolicy.Allows(configuration, _originApproval);
 
     /// <summary>Replaces the settings snapshot. Requests already in flight keep the old one.</summary>
     public void UpdateSettings(OpenAICompatibleEndpointSettings settings) => _endpoint = Endpoint.Resolve(settings);
 
-    public bool IsReady => _endpoint.Configuration is not null;
+    public bool IsReady => _endpoint.Configuration is { } config && IsOriginApproved(config);
 
     public bool SpacingIsExact => false;
 
@@ -53,6 +111,11 @@ public sealed class OpenAICompatibleSuggestionEngine : ISuggestionEngine
         var endpoint = _endpoint;
         var configuration = endpoint.Configuration
             ?? throw new OpenAICompatibleEndpointException(endpoint.Error!.Value);
+        if (!IsOriginApproved(configuration))
+        {
+            throw new OpenAICompatibleEndpointException(
+                OpenAICompatibleEndpointError.UnapprovedServer, configuration.BaseUrl.AbsoluteUri);
+        }
 
         var prompt = CompletionPipeline.EndpointPrompt(request);
         if (prompt.Length == 0) return string.Empty;
@@ -110,7 +173,8 @@ public sealed class OpenAICompatibleSuggestionEngine : ISuggestionEngine
     /// </summary>
     public Task PrewarmAsync()
     {
-        if (_endpoint.Configuration is not { DefaultOllamaGenerateUrl: not null } configuration)
+        if (_endpoint.Configuration is not { DefaultOllamaGenerateUrl: not null } configuration
+            || !IsOriginApproved(configuration))
         {
             return Task.CompletedTask;
         }

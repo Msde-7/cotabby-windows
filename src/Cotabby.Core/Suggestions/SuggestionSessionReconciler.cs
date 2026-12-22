@@ -81,6 +81,32 @@ public static class SuggestionSessionReconciler
         return at >= 0 && expected.Length - (at + comparedTail) <= allowedLag;
     }
 
+    /// <summary>
+    /// The leading slice of <paramref name="remainingText"/> that the overlay actually painted, or
+    /// null when nothing limits what one accept press may insert.
+    /// </summary>
+    public static string? ShownHead(string remainingText, string? truncatedDisplayText)
+    {
+        if (truncatedDisplayText is null) return null;
+        if (remainingText.StartsWith(truncatedDisplayText, StringComparison.Ordinal))
+        {
+            return truncatedDisplayText;
+        }
+        return truncatedDisplayText.StartsWith(remainingText, StringComparison.Ordinal)
+            ? remainingText
+            : "";
+    }
+
+    /// <summary>
+    /// Cuts <paramref name="chunk"/> back to <paramref name="shownHead"/> when it would run past
+    /// what was painted. Both are prefixes of the same tail; anything else fails closed to empty.
+    /// </summary>
+    public static string LimitChunkToShownHead(string chunk, string? shownHead)
+    {
+        if (shownHead is null || shownHead.StartsWith(chunk, StringComparison.Ordinal)) return chunk;
+        return chunk.StartsWith(shownHead, StringComparison.Ordinal) ? shownHead : "";
+    }
+
     private static bool SameKey(char shown, char typed) =>
         shown == typed || (shown is ' ' or NoBreakSpace && typed is ' ' or NoBreakSpace);
 }

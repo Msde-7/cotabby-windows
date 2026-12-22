@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Runtime.ExceptionServices;
+using System.Security.Cryptography;
 using System.Text.Json;
 using Cotabby.Core.Models;
 using Microsoft.Extensions.Logging;
@@ -42,6 +43,12 @@ public sealed class ModelDownloader
 
     /// <summary>Wait before the one automatic retry after a dropped connection.</summary>
     public TimeSpan RetryDelay { get; init; } = TimeSpan.FromSeconds(2);
+
+    /// <summary>
+    /// Refuses to install a download whose model carries no valid SHA-256 digest (ported from
+    /// FuJacob/cotabby #917). Defaults to true so unverified bytes never reach the models folder.
+    /// </summary>
+    public bool RequireSha256 { get; init; } = true;
 
     public static string LocalPath(CotabbyModel model) =>
         Path.Combine(ModelCatalog.DefaultLocalDirectory(), model.FileName);
@@ -199,7 +206,7 @@ public sealed class ModelDownloader
             if (!segmented) await DownloadSingleAsync(model, expected, progress, ct).ConfigureAwait(false);
         }
 
-        Promote(partPath, finalPath, expected);
+        Promote(partPath, finalPath, expected, model.Sha256, RequireSha256);
         File.Delete(ValidatorPath(model));
         _logger.LogInformation("Model {Model} downloaded to {Path}.", model.Id, finalPath);
     }
@@ -207,7 +214,26 @@ public sealed class ModelDownloader
     /// <summary>The catalog size. Built-in sizes are the exact Content-Length of the file.</summary>
     private static long? Expected(CotabbyModel model) => model.ApproxSizeBytes > 0 ? model.ApproxSizeBytes : null;
 
-    private static void Promote(string partPath, string finalPath, long? expected)
+    /// <summary>True for a 64-character hex string in either case.</summary>
+    public static bool IsSha256Hex(string? value)
+    {
+        if (value is null || value.Length != 64) return false;
+        foreach (char c in value)
+        {
+            if (c is not ((>= '0' and <= '9') or (>= 'a' and <= 'f') or (>= 'A' and <= 'F'))) return false;
+        }
+        return true;
+    }
+
+    /// <summary>Streams the file and returns its lowercase SHA-256 hex digest.</summary>
+    public static string ComputeSha256Hex(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20);
+        byte[] hash = SHA256.HashData(stream);
+        return Convert.ToHexStringLower(hash);
+    }
+
+    private static void Promote(string partPath, string finalPath, long? expected, string? expectedSha256, bool requireSha256)
     {
         long actual = FileLength(partPath);
         if (expected is { } size && actual != size)
@@ -222,6 +248,22 @@ public sealed class ModelDownloader
         {
             File.Delete(partPath);
             throw new InvalidDataException("The downloaded file is not a GGUF model.");
+        }
+        if (requireSha256 || expectedSha256 is not null)
+        {
+            if (!IsSha256Hex(expectedSha256))
+            {
+                File.Delete(partPath);
+                throw new InvalidDataException(
+                    "Cotabby has no checksum for this file, so it can't verify the download and won't install it.");
+            }
+            string actualSha = ComputeSha256Hex(partPath);
+            if (!string.Equals(actualSha, expectedSha256, StringComparison.OrdinalIgnoreCase))
+            {
+                File.Delete(partPath);
+                throw new InvalidDataException(
+                    $"Downloaded file's checksum ({actualSha[..16]}…) doesn't match the expected ({expectedSha256![..16].ToLowerInvariant()}…). The file may be corrupt.");
+            }
         }
         File.Move(partPath, finalPath, overwrite: true);
     }

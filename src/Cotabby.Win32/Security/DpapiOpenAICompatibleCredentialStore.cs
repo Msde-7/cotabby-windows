@@ -17,6 +17,10 @@ public sealed class DpapiOpenAICompatibleCredentialStore(string? filePath = null
         "Cotabby",
         "endpoint-credential.bin");
 
+    private string ApprovedOriginPath => Path.Combine(
+        Path.GetDirectoryName(_filePath)!,
+        Path.GetFileNameWithoutExtension(_filePath) + "-approved-origin.bin");
+
     public string? ReadApiKey()
     {
         if (!File.Exists(_filePath)) return null;
@@ -41,5 +45,19 @@ public sealed class DpapiOpenAICompatibleCredentialStore(string? filePath = null
     public void DeleteApiKey()
     {
         if (File.Exists(_filePath)) File.Delete(_filePath);
+    }
+
+    public string? ReadApprovedOriginRecord()
+    {
+        if (!File.Exists(ApprovedOriginPath)) return null;
+        var plain = ProtectedData.Unprotect(File.ReadAllBytes(ApprovedOriginPath), null, DataProtectionScope.CurrentUser);
+        return Encoding.UTF8.GetString(plain);
+    }
+
+    public void SaveApprovedOriginRecord(string record)
+    {
+        AtomicFile.WriteAllBytes(
+            ApprovedOriginPath,
+            ProtectedData.Protect(Encoding.UTF8.GetBytes(record), null, DataProtectionScope.CurrentUser));
     }
 }

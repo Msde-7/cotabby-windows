@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using Cotabby.Core.Models;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -10,6 +11,7 @@ namespace Cotabby.Inference.Tests;
 public sealed class ModelDownloaderHttpTests : IDisposable
 {
     private static readonly byte[] File256K = [.. "GGUF"u8, .. Enumerable.Range(0, (256 << 10) - 4).Select(i => (byte)(i * 7))];
+    private static readonly string File256KSha256 = Convert.ToHexStringLower(SHA256.HashData(File256K));
 
     private readonly ModelDirectory _models = new();
     private readonly HttpListener _listener = new();
@@ -42,6 +44,7 @@ public sealed class ModelDownloaderHttpTests : IDisposable
         DisplayName = "http",
         DownloadUrl = _url + "model.gguf",
         ApproxSizeBytes = File256K.Length,
+        Sha256 = File256KSha256,
         ContextLength = 4096,
     };
 

@@ -460,6 +460,9 @@ internal sealed class RecordingOverlay : IOverlayPresenter
     /// <summary>The field the last suggestion was drawn for.</summary>
     public FocusedField? Field { get; private set; }
 
+    /// <summary>When set, simulates an inline overlay that only painted this head of the suggestion.</summary>
+    public string? TruncatedDisplayText { get; set; }
+
     public void Show(string text, ScreenRect anchor, OverlayStyle style = OverlayStyle.Inline, FocusedField? field = null)
     {
         Style = style;
@@ -478,6 +481,7 @@ internal sealed class RecordingOverlay : IOverlayPresenter
 
     public void Hide()
     {
+        TruncatedDisplayText = null;
         Update("");
         if (HideFailure is { } failure)
         {

@@ -119,7 +119,7 @@ public sealed partial class SuggestionCoordinator : IAsyncDisposable
 
     private sealed record ClosedField(string Identity, long ReadAt);
     private AcceptedTail? _lastAcceptedTail;
-    private bool _queuedAccept;
+    private bool _heldPostExhaustionPress;
 
     /// <summary>Text an automatic fix was last applied to. It stops a fix the host ignored from repeating.</summary>
     private volatile string? _lastAutoFixedText;

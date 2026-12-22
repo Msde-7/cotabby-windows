@@ -13,10 +13,12 @@ public sealed partial class SuggestionCoordinator
     {
         if (_session is not { } session || _sessionField is not { } field)
         {
-            // The press raced the accept that exhausted the suggestion, so it belongs to the continuation.
-            _queuedAccept = !all && _ownership is not null;
+            // Swallow a rapid Tab during post-exhaustion regeneration so focus stays in the field,
+            // without ever replaying it to accept a continuation the user has not seen yet (#919).
+            bool held = !all && _ownership is not null;
+            if (held) _heldPostExhaustionPress = true;
             // Like upstream, a key with no suggestion left to accept is the host's.
-            if (!_queuedAccept && hold is not null)
+            if (!held && hold is not null)
             {
                 Chain(() =>
                 {
@@ -57,8 +59,19 @@ public sealed partial class SuggestionCoordinator
                 ? AcceptanceChunker.NextPhrase(visible, settings.AcceptPunctuationWithWord)
                 : AcceptanceChunker.NextChunk(visible, settings.AcceptPunctuationWithWord);
         if (chunk.Length == 0) chunk = visible;
-        // The space after a word may sit in the part of the prediction not shown yet.
-        if (settings.AddSpaceAfterAccept) chunk = AcceptanceChunker.ConsumingTrailingSpace(chunk, session.PredictedText);
+        // One press never inserts past the head of the suggestion the overlay actually painted (#919).
+        string? shownHead = SuggestionSessionReconciler.ShownHead(visible, _overlay.TruncatedDisplayText);
+        chunk = SuggestionSessionReconciler.LimitChunkToShownHead(chunk, shownHead);
+        if (chunk.Length == 0)
+        {
+            _logger.LogDebug("Accept key held because none of the remaining suggestion is painted yet.");
+            return;
+        }
+        // The space after a word may sit in the part of the prediction not shown yet (only when not truncated).
+        if (settings.AddSpaceAfterAccept && shownHead is null)
+        {
+            chunk = AcceptanceChunker.ConsumingTrailingSpace(chunk, session.PredictedText);
+        }
 
         var next = session.Advancing(chunk.Length);
         bool exhausted = next.IsExhausted;

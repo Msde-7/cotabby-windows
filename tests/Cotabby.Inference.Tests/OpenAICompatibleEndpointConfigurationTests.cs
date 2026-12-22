@@ -69,8 +69,13 @@ public class OpenAICompatibleEndpointConfigurationTests
         Assert.Null(lan.DefaultOllamaGenerateUrl);
         Assert.Equal(OpenAICompatibleHostScope.LocalNetwork, lan.HostScope);
         Assert.Equal(
-            "Cotabby will send typed text and any enabled context to this server on your local network.",
+            "Cotabby will send typed text, any enabled context, and your API key, if you entered one, to this server on your local network without encryption.",
             lan.PrivacyWarning);
+
+        var lanHttps = Configuration("https://192.168.1.50:8000/v1/");
+        Assert.Equal(
+            "Cotabby will send typed text and any enabled context to this server on your local network.",
+            lanHttps.PrivacyWarning);
 
         var hosted = Configuration("https://models.example.com/custom/v1");
         Assert.Equal("https://models.example.com/custom/v1", hosted.BaseUrl.AbsoluteUri);
@@ -147,7 +152,7 @@ public class OpenAICompatibleEndpointConfigurationTests
             .Select(error => new OpenAICompatibleEndpointException(error).Message)
             .ToHashSet();
 
-        Assert.Equal(3, descriptions.Count);
+        Assert.Equal(Enum.GetValues<OpenAICompatibleEndpointError>().Length, descriptions.Count);
         Assert.Equal(
             "Public endpoints must use HTTPS. HTTP is limited to this PC or the local network.",
             new OpenAICompatibleEndpointException(OpenAICompatibleEndpointError.InsecurePublicHttp).Message);

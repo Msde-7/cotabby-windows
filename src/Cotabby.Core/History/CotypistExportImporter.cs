@@ -3,9 +3,10 @@ using System.Text.Json;
 
 namespace Cotabby.Core.History;
 
-/// <summary>The file is not a Cotypist user_inputs export.</summary>
-public sealed class CotypistImportException()
-    : Exception("This file isn't a Cotypist user_inputs export (a JSON list of typing-history rows).");
+/// <summary>The file could not be imported as a Cotypist user_inputs export.</summary>
+public sealed class CotypistImportException(
+    string message = "This file isn't a Cotypist user_inputs export (a JSON list of typing-history rows).")
+    : Exception(message);
 
 /// <summary>
 /// Converts a Cotypist typing history export into history records.
@@ -29,6 +30,12 @@ public static class CotypistExportImporter
     /// <summary>Share of a shorter text's words that must appear in a longer one for it to be an earlier snapshot.</summary>
     private const double SnapshotWordShare = 0.8;
 
+    /// <summary>Largest export file accepted before decoding in memory (50 MB).</summary>
+    public const int MaximumExportBytes = 50 * 1_048_576;
+
+    /// <summary>Most rows imported at once.</summary>
+    public const int MaximumRows = 250_000;
+
     /// <summary>Placeholder for rows Cotypist could not attribute to an app.</summary>
     public const string UnknownBundleIdentifier = "unknown";
 
@@ -42,9 +49,39 @@ public static class CotypistExportImporter
         "yyyy-MM-dd'T'HH:mm:ss.FFFFFFFzzz", "yyyy-MM-dd'T'HH:mm:sszzz",
     ];
 
-    public static List<TypingHistoryRecord> RecordsFromExport(byte[] data)
+    /// <summary>
+    /// Reads a Cotypist export file while refusing anything larger than <paramref name="maximumBytes"/>
+    /// before loading it into memory.
+    /// </summary>
+    public static byte[] ReadExport(string path, int maximumBytes = MaximumExportBytes)
+    {
+        var info = new FileInfo(path);
+        if (!info.Exists || info.Attributes.HasFlag(FileAttributes.Directory))
+        {
+            throw new CotypistImportException();
+        }
+        if (info.Length > maximumBytes)
+        {
+            throw new CotypistImportException(
+                $"This file is larger than {MaximumExportBytes / 1_048_576} MB, too large to be a Cotypist user_inputs export.");
+        }
+        byte[] data = File.ReadAllBytes(path);
+        if (data.Length > maximumBytes)
+        {
+            throw new CotypistImportException(
+                $"This file is larger than {MaximumExportBytes / 1_048_576} MB, too large to be a Cotypist user_inputs export.");
+        }
+        return data;
+    }
+
+    public static List<TypingHistoryRecord> RecordsFromExport(byte[] data, int rowLimit = MaximumRows)
     {
         var rows = ParseRows(data);
+        if (rows.Count > rowLimit)
+        {
+            throw new CotypistImportException(
+                $"This export has more than {MaximumRows:N0} rows, more than Cotabby imports at once.");
+        }
         if (rows.Count > 0 && !rows.Any(row => row.TextUpToCursor is not null)) throw new CotypistImportException();
 
         var groups = new Dictionary<string, List<TypingHistoryRecord>>();
@@ -119,15 +156,59 @@ public static class CotypistExportImporter
     {
         if (group.Count <= 1) return group;
         var kept = new List<(TypingHistoryRecord Record, HashSet<string> Words)>();
+        var keptTextsByWord = new Dictionary<string, List<int>>(StringComparer.Ordinal);
         foreach (var record in group.OrderByDescending(record => record.Text.Length))
         {
             var words = TypingHistoryIndex.Terms(record.Text).ToHashSet();
-            // A text with no informative words beyond the shared opening says nothing new.
-            bool isEarlierSnapshot = kept.Any(longer =>
-                words.Count == 0 || (double)words.Count(longer.Words.Contains) / words.Count >= SnapshotWordShare);
-            if (!isEarlierSnapshot) kept.Add((record, words));
+            bool isEarlierSnapshot;
+            if (kept.Count == 0)
+            {
+                isEarlierSnapshot = false;
+            }
+            else if (words.Count == 0)
+            {
+                // A text with no informative words beyond the shared opening says nothing new.
+                isEarlierSnapshot = true;
+            }
+            else
+            {
+                isEarlierSnapshot = SnapshotCandidates(words, keptTextsByWord).Any(keptIndex =>
+                    (double)words.Count(kept[keptIndex].Words.Contains) / words.Count >= SnapshotWordShare);
+            }
+            if (isEarlierSnapshot) continue;
+            int idx = kept.Count;
+            foreach (var word in words)
+            {
+                if (!keptTextsByWord.TryGetValue(word, out var list)) keptTextsByWord[word] = list = [];
+                list.Add(idx);
+            }
+            kept.Add((record, words));
         }
         return kept.Select(entry => entry.Record);
+    }
+
+    private static HashSet<int> SnapshotCandidates(
+        HashSet<string> words, Dictionary<string, List<int>> keptTextsByWord)
+    {
+        int required = words.Count;
+        for (int n = 0; n <= words.Count; n++)
+        {
+            if ((double)n / words.Count >= SnapshotWordShare)
+            {
+                required = n;
+                break;
+            }
+        }
+        int probes = words.Count - required + 1;
+        var candidates = new HashSet<int>();
+        foreach (var postings in words
+                     .Select(w => keptTextsByWord.TryGetValue(w, out var list) ? list : (IReadOnlyList<int>)[])
+                     .OrderBy(list => list.Count)
+                     .Take(probes))
+        {
+            foreach (int idx in postings) candidates.Add(idx);
+        }
+        return candidates;
     }
 
     /// <summary>
@@ -139,15 +220,16 @@ public static class CotypistExportImporter
         var kept = new List<TypingHistoryRecord>();
         foreach (var app in records.GroupBy(record => record.BundleIdentifier))
         {
-            var keptInApp = new List<TypingHistoryRecord>();
-            foreach (var record in app.OrderByDescending(record => record.Text.Length))
+            var ordered = app.OrderBy(record => record.Text, StringComparer.Ordinal).ToList();
+            for (int i = 0; i < ordered.Count; i++)
             {
-                if (!keptInApp.Any(longer => longer.Text.StartsWith(record.Text, StringComparison.Ordinal)))
+                if (i + 1 < ordered.Count
+                    && ordered[i + 1].Text.StartsWith(ordered[i].Text, StringComparison.Ordinal))
                 {
-                    keptInApp.Add(record);
+                    continue;
                 }
+                kept.Add(ordered[i]);
             }
-            kept.AddRange(keptInApp);
         }
         return kept;
     }

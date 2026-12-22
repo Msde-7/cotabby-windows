@@ -66,11 +66,14 @@ public sealed partial class SuggestionCoordinator
         // A partial is still growing, so the words after it are not known yet.
         if (!streamed) PrefetchContinuation(session, atOffer: true);
 
-        // A queued press only counts while the key is still owned. Later it would accept unseen text.
-        bool acceptQueued = _queuedAccept && _ownership is { } owned && _clock.GetTimestamp() < owned.ExpiresAt;
+        // A fresh suggestion ends any post-exhaustion Tab window. A press swallowed during that
+        // window predates this continuation and must never accept text the user has not seen (#919).
+        if (_heldPostExhaustionPress && _ownership is { } owned && _clock.GetTimestamp() < owned.ExpiresAt)
+        {
+            _logger.LogDebug("Dropped a Tab held during post-acceptance regeneration instead of accepting unseen text.");
+        }
         _ownership = null;
-        _queuedAccept = false;
-        if (acceptQueued && correction is null) Accept(all: false, isRepeat: true);
+        _heldPostExhaustionPress = false;
     }
 
     /// <summary>
@@ -189,6 +192,6 @@ public sealed partial class SuggestionCoordinator
     {
         _doubleTap.Reset();
         _ownership = null;
-        _queuedAccept = false;
+        _heldPostExhaustionPress = false;
     }
 }

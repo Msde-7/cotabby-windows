@@ -20,13 +20,20 @@ public static class GhostRowLayout
     /// <param name="BandWidth">Room for each later row, or null when the host offers one row only.</param>
     /// <param name="KeycapWidth">Room the accept-key hint takes after the text, or 0 when hidden.</param>
     /// <param name="RightToLeft">Right-to-left text, which is drawn on one row ending at the caret.</param>
+    /// <param name="MaximumVisibleRows">
+    /// Maximum rows that fit above the field's bottom edge (<see cref="GhostWrapBandPolicy.RowFloor"/>),
+    /// or null for no vertical limit beyond <see cref="MaximumRows"/>. When fewer rows fit than the
+    /// text needs, the head that fits is shown and marked truncated.
+    /// </param>
     public readonly record struct Input(
-        string Text, double FirstRowWidth, double? BandWidth, double KeycapWidth = 0, bool RightToLeft = false);
+        string Text, double FirstRowWidth, double? BandWidth, double KeycapWidth = 0, bool RightToLeft = false,
+        int? MaximumVisibleRows = null);
 
     /// <param name="Rows">Each row's text, line breaks left out. The first is empty when no word fits at the caret.</param>
-    /// <param name="IsTruncated">True when only the head of the text fit on the one row.</param>
+    /// <param name="IsTruncated">True when only the head of the text fit in the available rows.</param>
     /// <param name="ShowsKeycap">False when the hint was dropped to make room for the text.</param>
-    public sealed record Result(IReadOnlyList<string> Rows, bool IsTruncated, bool ShowsKeycap);
+    /// <param name="VisibleText">The leading slice of <see cref="Input.Text"/> actually painted.</param>
+    public sealed record Result(IReadOnlyList<string> Rows, bool IsTruncated, bool ShowsKeycap, string VisibleText = "");
 
     public static Result? Make(Input input, Func<string, double> width)
     {
@@ -44,11 +51,16 @@ public static class GhostRowLayout
         if (text.Length == 0) return null;
         if (input.RightToLeft)
         {
-            return NewlineAt(text, 0) < text.Length ? null : new Result([text], false, showsKeycap);
+            return NewlineAt(text, 0) < text.Length ? null : new Result([text], false, showsKeycap, text);
         }
         if (input.BandWidth is not { } band) return SingleRow(text, input.FirstRowWidth - keycap, width, showsKeycap);
 
+        int rowLimit = input.MaximumVisibleRows is { } floorRows ? Math.Clamp(floorRows, 1, MaximumRows) : MaximumRows;
+        bool hasFloor = input.MaximumVisibleRows is not null;
+
         var rows = new List<string>();
+        var rowStarts = new List<int>();
+        var rowEnds = new List<int>();
         int start = 0;
         double budget = input.FirstRowWidth;
         while (start < text.Length)
@@ -61,15 +73,53 @@ public static class GhostRowLayout
                 // The caret row may stay empty once, as when the host moves a word that does not
                 // fit to the next line. An empty later row means the band is too narrow for a word.
                 if (rows.Count > 0) return null;
+                if (hasFloor && rowLimit < 2) return null;
                 rows.Add("");
+                rowStarts.Add(start);
+                rowEnds.Add(start);
                 budget = band;
                 continue;
             }
             rows.Add(text[start..end]);
+            rowStarts.Add(start);
+            rowEnds.Add(end);
             start = atNewline ? SkipNewline(text, end) : end;
+            if (start < text.Length && hasFloor && rows.Count >= rowLimit)
+            {
+                return HeadEndingAtFloor(text, rows, rowStarts, rowEnds, showsKeycap);
+            }
             budget = band;
         }
-        return new Result(rows, false, showsKeycap);
+        return new Result(rows, false, showsKeycap, text);
+    }
+
+    /// <summary>
+    /// Rows that fit above the field's bottom edge, marked truncated. Trailing whitespace on the
+    /// last row is trimmed; returns null when nothing visible remains.
+    /// </summary>
+    private static Result? HeadEndingAtFloor(
+        string text, List<string> rows, List<int> rowStarts, List<int> rowEnds, bool showsKeycap)
+    {
+        if (rows.Count == 0) return null;
+        int lastIdx = rows.Count - 1;
+        int lastStart = rowStarts[lastIdx];
+        int end = rowEnds[lastIdx];
+        while (end > lastStart && char.IsWhiteSpace(text[end - 1])) end--;
+
+        if (end > lastStart)
+        {
+            rows[lastIdx] = text[lastStart..end];
+        }
+        else
+        {
+            rows.RemoveAt(lastIdx);
+            rowStarts.RemoveAt(lastIdx);
+            rowEnds.RemoveAt(lastIdx);
+            if (rows.Count == 0) return null;
+            end = rowEnds[^1];
+        }
+        if (!rows.Any(r => r.Length > 0)) return null;
+        return new Result(rows, IsTruncated: true, showsKeycap, text[..end]);
     }
 
     private static Result? SingleRow(string text, double budget, Func<string, double> width, bool showsKeycap)
@@ -80,7 +130,7 @@ public static class GhostRowLayout
         {
             while (end > 0 && char.IsWhiteSpace(text[end - 1])) end--;
         }
-        return end == 0 ? null : new Result([text[..end]], truncated, showsKeycap);
+        return end == 0 ? null : new Result([text[..end]], truncated, showsKeycap, text[..end]);
     }
 
     /// <summary>
