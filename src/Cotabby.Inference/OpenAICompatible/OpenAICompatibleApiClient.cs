@@ -112,7 +112,10 @@ public sealed class OpenAICompatibleApiClient : IDisposable
                     options.MaxPredictionTokens, options.Temperature, options.TopP)
                 : new ChatCompletionRequest(
                     configuration.ModelName,
-                    [new ChatMessage("user", ChatInstruction + prompt)],
+                    [
+                        new ChatMessage("system", ChatSystemInstruction),
+                        new ChatMessage("user", prompt),
+                    ],
                     Stream: true,
                     options.MaxPredictionTokens, options.Temperature, options.TopP,
                     ReasoningEffort: "none")),
@@ -153,11 +156,13 @@ public sealed class OpenAICompatibleApiClient : IDisposable
         }, ct).ConfigureAwait(false);
     }
 
-    // The shared prompt is a base-model continuation that ends at the caret. Chat models tend to
-    // answer by repeating that final line, so the single user message states the expected output.
-    private const string ChatInstruction =
-        "Continue the text at the end of the context. Reply with only new continuation " +
-        "text; do not repeat or quote existing text.\n\n";
+    // The shared prompt is a base-model continuation that ends at the caret. Chat models often
+    // repeat the final line when instructions share the user turn, so a separate system message
+    // keeps replies focused on the immediate continuation.
+    private const string ChatSystemInstruction =
+        "Continue the user's partial text seamlessly with only the immediate next words. " +
+        "Do NOT repeat, restart, or quote any part of the user's text. " +
+        "Reply with only the new words that follow the cursor.";
 
     private static void RequireModelName(OpenAICompatibleEndpointConfiguration configuration)
     {

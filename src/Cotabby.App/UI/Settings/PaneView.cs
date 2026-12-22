@@ -58,8 +58,10 @@ internal sealed class PaneView : ScrollViewer
             {
                 var row = card.Rows[i];
                 bool visible = row.Visible?.Invoke(settings) != false;
+                bool enabled = row.Enabled?.Invoke(settings) != false;
                 row.View.Visibility = Ui.Shown(visible);
-                row.View.IsEnabled = row.Enabled?.Invoke(settings) != false;
+                row.View.IsEnabled = enabled;
+                row.View.Opacity = enabled ? 1.0 : 0.45;
                 // Under a heading the first row gets a rule too, which underlines the heading.
                 separators[i].Visibility = Ui.Shown(visible && (anyAbove || card.Header is not null));
                 anyAbove |= visible;

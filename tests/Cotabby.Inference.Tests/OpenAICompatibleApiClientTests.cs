@@ -152,7 +152,7 @@ public class OpenAICompatibleApiClientTests : IDisposable
     }
 
     [Fact]
-    public async Task ChatGeneration_PostsSingleUserMessageAndReadsDeltaContent()
+    public async Task ChatGeneration_PostsSystemAndUserMessagesAndReadsDeltaContent()
     {
         _server.Respond(_ => StubHttpMessageHandler.Sse(
             "data: {\"choices\":[{\"delta\":{\"content\":\" next\"}}]}\n\n" +
@@ -164,12 +164,16 @@ public class OpenAICompatibleApiClientTests : IDisposable
         var request = Assert.Single(_server.Requests);
         Assert.Equal("http://127.0.0.1:11434/v1/chat/completions", request.Url);
         var json = request.Json;
-        var message = Assert.Single(json.GetProperty("messages").EnumerateArray());
-        Assert.Equal("user", message.GetProperty("role").GetString());
+        var messages = json.GetProperty("messages").EnumerateArray().ToArray();
+        Assert.Equal(2, messages.Length);
+        Assert.Equal("system", messages[0].GetProperty("role").GetString());
         Assert.Equal(
-            "Continue the text at the end of the context. Reply with only new continuation " +
-            "text; do not repeat or quote existing text.\n\nContinue me",
-            message.GetProperty("content").GetString());
+            "Continue the user's partial text seamlessly with only the immediate next words. " +
+            "Do NOT repeat, restart, or quote any part of the user's text. " +
+            "Reply with only the new words that follow the cursor.",
+            messages[0].GetProperty("content").GetString());
+        Assert.Equal("user", messages[1].GetProperty("role").GetString());
+        Assert.Equal("Continue me", messages[1].GetProperty("content").GetString());
         Assert.True(json.GetProperty("stream").GetBoolean());
         Assert.Equal(8, json.GetProperty("max_tokens").GetInt32());
         Assert.Equal(0.1, json.GetProperty("temperature").GetDouble());
