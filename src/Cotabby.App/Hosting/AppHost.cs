@@ -5,6 +5,7 @@ using Cotabby.App.Overlay;
 using Cotabby.App.Settings;
 using Cotabby.App.UI.Controls;
 using Cotabby.Core.Context;
+using Cotabby.Core.Correction;
 using Cotabby.Core.Focus;
 using Cotabby.Core.History;
 using Cotabby.Core.Input;
@@ -54,6 +55,8 @@ public sealed class AppHost : IAsyncDisposable
     private readonly ILogger _logger;
     private readonly GhostOverlayWindow _macroPreview;
     private readonly SymSpellCorrector _spelling;
+    private readonly NativeRetypeEngine _retypeEngine;
+    private readonly WindowsKeyboardLayoutService _keyboardLayout = new();
     private readonly BatterySaverMonitor _batterySaver = new();
     private readonly GhostOverlayWindow _overlay;
     private readonly MacroController _macros;
@@ -172,6 +175,8 @@ public sealed class AppHost : IAsyncDisposable
         EndpointCredentials = new DpapiOpenAICompatibleCredentialStore();
 
         _spelling = new SymSpellCorrector(logger: loggers.CreateLogger<SymSpellCorrector>());
+        _retypeEngine = new NativeRetypeEngine(logger: loggers.CreateLogger<NativeRetypeEngine>());
+        _ = _retypeEngine.StartAsync();
         _logger = loggers.CreateLogger("Cotabby.App");
         if (SettingsStore.CouldNotRead)
         {
@@ -210,13 +215,17 @@ public sealed class AppHost : IAsyncDisposable
         _hook.KeyEvent += OnGlobalToggleKey;
         SystemEvents.PowerModeChanged += OnPowerModeChanged;
 
+        var dictTypos = new TypoCorrectionAdvisor(
+            _spelling, new SpellingLanguageResolver(), new WindowsSpellChecker(_spelling));
+        var retypeAdvisor = new RetypeCorrectionAdvisor(_retypeEngine, _keyboardLayout, dictTypos);
         Coordinator = new SuggestionCoordinator(
             _hook, focus, historyAwareEngine, overlay, inserter, new SuggestionWorkController(TimeSpan.Zero),
             loggers.CreateLogger<SuggestionCoordinator>(), ui,
             batterySaverOn: () => _batterySaver.IsOn,
-            typos: new TypoCorrectionAdvisor(
-                _spelling, new SpellingLanguageResolver(), new WindowsSpellChecker(_spelling)),
-            clipboard: clipboard);
+            typos: dictTypos,
+            clipboard: clipboard,
+            retype: retypeAdvisor,
+            keyboardLayout: _keyboardLayout);
         _batterySaver.Changed += OnBatterySaverChanged;
         Coordinator.InlineCaptureActive = () => EmojiPicker.IsCapturing || _macros.IsCapturing;
         Coordinator.History = TypingHistory;
@@ -625,6 +634,7 @@ public sealed class AppHost : IAsyncDisposable
         Step("emoji picker", EmojiPicker.Dispose);
         Step("macros", _macros.Dispose);
         Step("spelling", _spelling.Dispose);
+        Step("rust retype engine", _retypeEngine.Dispose);
         await StepAsync("coordinator", () => Coordinator.DisposeAsync().AsTask()).ConfigureAwait(false);
         Step("screen context", () => _screenContext?.Dispose());
         // Write the field being typed in now. The debounced background save may not have run yet.

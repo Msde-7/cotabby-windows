@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.9.0 (2026-12-22)
+
+Replaces the hand-ported C# retype engine with the vendored offline Rust engine
+from `uriva/retype` v0.3.4 and syncs the FuJacob/cotabby Dec 2026 upstream fixes.
+
+### Added
+
+- **Rust retype engine v0.3.4:** the vendored offline engine from
+  `uriva/retype` v0.3.4 ships as `cotabby_retype.dll` (MIT, no network or
+  telemetry modules) and is called from C# through P/Invoke. It supports
+  sub-millisecond English and Hebrew neural typo correction, missing-space
+  splits, space-shift merges, real-word contextual and lookahead fixes, and
+  optional automatic English/Hebrew keyboard layout switching.
+- **Upstream `FuJacob/cotabby` December 2026 fixes:**
+  - `#981`: low-power auto-pause defaults off.
+  - `#867`: ghost rows stay above the field bottom.
+  - `#919`: accept only painted ghost text; a swallowed post-exhaustion Tab never accepts unseen text.
+  - `#923`: re-check focus before synthetic edits.
+  - `#921`: DPAPI-stored approved endpoint server origin.
+  - `#929`: ephemeral endpoint client, same-origin redirect guard, and bounded SSE streams.
+  - `#930`: expanded secret scrubbing, password-manager exclusions, and bounded Cotypist import.
+  - `#917`: pinned Hugging Face commit URLs and fail-closed SHA-256 checksum verification for all built-in models.
+
+### Changed
+
+- Kept a single Windows keyboard hook, atomic `SendInput` batch replacement with
+  key holding during fast typing, and Cotabby's `IsCredentialField` gate before
+  reading field text.
+- Retained Settings tab scroll reset, dimmed disabled Settings rows, and the
+  chat-completions system-message instruction.
+- Windows CI and release workflows build and test the Rust engine with
+  `cargo test --release` and `cargo build --release`, and the release verification
+  confirms `runtimes/win-x64/native/cotabby_retype.dll` and
+  `Resources/RetypeModels/char_lm_en.npz` exist before zipping.
+
 ## 0.7.1 — 2026-12-13
 
 Adds four ultra-small, pure-Transformer base models for fast local autocomplete

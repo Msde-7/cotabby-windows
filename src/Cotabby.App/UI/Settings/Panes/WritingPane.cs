@@ -28,6 +28,20 @@ internal static class WritingPane
         context.OnRefresh(languages.Refresh);
 
         return new SettingsPane("Writing", "\uE70F", "Length, profile, and corrections",
+            new SettingsCard("Features",
+                r.Toggle("Writing Completions",
+                    "Generate inline ghost-text completions as you type. Turn off to use typo and layout fixes only.",
+                    s => s.CompletionsEnabled, (s, v) => s.CompletionsEnabled = v)
+                    .Tagged("autocomplete completions ghost text inline writing"),
+                r.Toggle("Rust Retype Typo & Context Fixes",
+                    "Use the local Rust retype neural engine for English/Hebrew typos, missing spaces, and real-word context errors.",
+                    s => s.RetypeEnabled, (s, v) => s.RetypeEnabled = v)
+                    .Tagged("retype rust neural typo context space split merge"),
+                r.Toggle("Auto-Switch English / Hebrew Layout",
+                    "Detect text typed in the wrong English or Hebrew keyboard layout, switch the OS layout, and replace the word.",
+                    s => s.AutoSwitchKeyboardLayout, (s, v) => s.AutoSwitchKeyboardLayout = v)
+                    .Tagged("hebrew english layout switch keyboard language retype")
+                    .EnabledWhen(s => s.RetypeEnabled)),
             new SettingsCard("Length",
                 r.Radios("Length",
                     "How many words Cotabby aims for per suggestion. Shorter is snappier; "

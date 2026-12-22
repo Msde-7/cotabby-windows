@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Cotabby.Core.Correction;
 using Cotabby.Core.Focus;
 using Cotabby.Core.Spelling;
 using Cotabby.Core.Support;
@@ -119,6 +120,19 @@ public sealed partial class SuggestionCoordinator
             });
             return null;
         }
+        // Run local automatic typo/layout fixes before the completion debounce wait so fast typing
+        // does not cancel a Space-triggered fix before it runs. Credential fields are already
+        // blocked inside SuggestionAvailability.DisabledReason before reading text.
+        if (field is not null
+            && !(field.ImeLanguageId != 0 && _ime.IsComposing)
+            && !field.HostIsPredicting
+            && SuggestionAvailability.DisabledReason(settings, field) is null
+            && SuggestionAvailability.HasTextToContinue(field)
+            && await TryFastAutoFixAsync(settings, field, sequence, ct).ConfigureAwait(false))
+        {
+            return null;
+        }
+
         // Whatever is left of the quiet time after a key, once the host has shown it. A key in
         // the meantime cancels this work, so a fast typist still starts no generation per key.
         var quiet = _work.Debounce - _clock.GetElapsedTime(submittedAt);
@@ -163,6 +177,11 @@ public sealed partial class SuggestionCoordinator
 
         string preceding = field.PrecedingText;
         if (await HandleTypoAsync(requestId, settings, field, sequence, ct).ConfigureAwait(false)) return null;
+        if (!settings.CompletionsEnabled)
+        {
+            _logger.LogDebug("Request {ReqId} skipped: writing completions are turned off.", requestId);
+            return null;
+        }
         // A completion inside a token would duplicate or splice what follows the caret.
         if (!SuggestionRequestFactory.ShouldGenerate(preceding, field.TrailingText, settings.SuggestWithinWords))
         {
@@ -387,16 +406,43 @@ public sealed partial class SuggestionCoordinator
         _work.Debounce = TimeSpan.FromMilliseconds(
             DebouncePolicy.Milliseconds(lastLatencyMs, settings.DebounceMs, settings.UsesEndpoint));
 
+    private RetypeAdvice EvaluateCorrection(string preceding, SuggestionSettings settings)
+    {
+        if (_retype is not null) return _retype.Advise(preceding, settings);
+        if (_typos is not null)
+        {
+            var dict = _typos.Advise(preceding, settings.SpellingDictionaries, settings.Typos);
+            return new RetypeAdvice(dict.Decision, dict.Replacement);
+        }
+        return new RetypeAdvice(TypoGateDecision.Proceed);
+    }
+
     /// <summary>
-    /// Runs the typo gate on the word just committed. Returns true when the gate
+    /// Applies automatic typo or wrong-layout fixes as soon as the host publishes the trailing
+    /// space, before waiting for the completion debounce timer.
+    /// </summary>
+    private async Task<bool> TryFastAutoFixAsync(
+        SuggestionSettings settings, FocusedField field, long sequence, CancellationToken ct)
+    {
+        if (_retype is null && _typos is null) return false;
+        string preceding = field.PrecedingText;
+        if (preceding.Length == 0 || preceding[^1] is not (' ' or '\u00A0')) return false;
+
+        var advice = EvaluateCorrection(preceding, settings);
+        if (advice.Decision.Action != TypoGateAction.ApplyCorrection || advice.Replacement is null) return false;
+        return await RunAutoFixAsync(advice, field, preceding, sequence, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Runs the typo/retype gate on the word just committed. Returns true when the gate
     /// replaced the completion with a suppression, an offer or an automatic fix.
     /// </summary>
     private async Task<bool> HandleTypoAsync(
         string requestId, SuggestionSettings settings, FocusedField field, long sequence, CancellationToken ct)
     {
-        if (_typos is null) return false;
+        if (_retype is null && _typos is null) return false;
         string preceding = field.PrecedingText;
-        var advice = _typos.Advise(preceding, settings.SpellingDictionaries, settings.Typos);
+        var advice = EvaluateCorrection(preceding, settings);
         var decision = advice.Decision;
         switch (decision.Action)
         {
@@ -404,16 +450,7 @@ public sealed partial class SuggestionCoordinator
                 return false;
 
             case TypoGateAction.ApplyCorrection when advice.Replacement is not null:
-                if (_lastAutoFixedText == preceding) return true;
-                // A key typed after this request was scheduled has a request of its own, which makes
-                // the fix. Marking the text here would make that request skip it as already done.
-                if (Interlocked.Read(ref _keySequence) != sequence) return true;
-                _lastAutoFixedText = preceding;
-                ct.ThrowIfCancellationRequested();
-                await ApplyCorrectionAsync(
-                    new TypoCorrection(decision.Word!, decision.CorrectedWord!), requiresTrailingSpace: true,
-                    keySequence: sequence).ConfigureAwait(false);
-                return true;
+                return await RunAutoFixAsync(advice, field, preceding, sequence, ct).ConfigureAwait(false);
 
             case TypoGateAction.OfferCorrection:
                 var correction = new TypoCorrection(decision.Word!, decision.CorrectedWord!);
@@ -424,6 +461,33 @@ public sealed partial class SuggestionCoordinator
             default:
                 return true;
         }
+    }
+
+    private async Task<bool> RunAutoFixAsync(
+        RetypeAdvice advice, FocusedField field, string preceding, long sequence, CancellationToken ct)
+    {
+        if (_lastAutoFixedText == preceding) return true;
+        if (Interlocked.Read(ref _keySequence) != sequence) return true;
+        ct.ThrowIfCancellationRequested();
+
+        // Hold keys typed during the replacement so letters of the next word replay in order
+        // after the atomic delete+replace lands.
+        var hold = _hook.BeginHold();
+        try
+        {
+            await ApplyCorrectionAsync(
+                new TypoCorrection(advice.Decision.Word!, advice.Decision.CorrectedWord!),
+                requiresTrailingSpace: true,
+                offered: (field, preceding),
+                keySequence: sequence,
+                switchToLayout: advice.SwitchToLayout,
+                plannedReplacement: advice.Replacement).ConfigureAwait(false);
+        }
+        finally
+        {
+            hold.Release();
+        }
+        return true;
     }
 
     /// <returns>The field, and GaveUp when an edit that had to show never did.</returns>

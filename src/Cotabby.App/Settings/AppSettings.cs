@@ -52,6 +52,7 @@ public sealed class AppSettings
     public string PluggedInModelId { get; set; } = "";
 
     // Writing
+    public bool CompletionsEnabled { get; set; } = true;
     public string UserName { get; set; } = "";
     public List<string> Languages { get; set; } = [.. LanguageCatalog.DefaultLanguages];
     public string CompletionLengthPreset { get; set; } = WordCountPreset.Default.Id;
@@ -68,10 +69,12 @@ public sealed class AppSettings
     public bool AddSpaceAfterAccept { get; set; }
     public AcceptanceGranularity AcceptanceMode { get; set; }
 
-    // Corrections
+    // Corrections (Rust retype v0.3.4 + dictionary fallback)
+    public bool RetypeEnabled { get; set; } = true;
+    public bool AutoSwitchKeyboardLayout { get; set; } = true;
     public bool SuppressCompletionsOnTypo { get; set; } = true;
     public bool OfferTypoCorrections { get; set; } = true;
-    public bool AutoFixTypos { get; set; }
+    public bool AutoFixTypos { get; set; } = true;
     public List<string> SpellingDictionaries { get; set; } = [.. SpellingDictionaryCatalog.DefaultEnabledCodes];
 
     // Context
@@ -146,6 +149,9 @@ public sealed class AppSettings
     public SuggestionSettings ToSuggestionSettings() => new()
     {
         Enabled = Enabled,
+        CompletionsEnabled = CompletionsEnabled,
+        RetypeEnabled = RetypeEnabled,
+        AutoSwitchKeyboardLayout = AutoSwitchKeyboardLayout,
         Pause = Pause,
         PauseOnBatterySaver = PauseOnBatterySaver,
         BlockedApps = new HashSet<string>(BlockedApps, StringComparer.OrdinalIgnoreCase),

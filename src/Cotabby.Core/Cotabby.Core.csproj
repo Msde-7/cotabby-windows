@@ -12,6 +12,11 @@
   <ItemGroup>
     <EmbeddedResource Include="Resources\Emoji\emoji.json" />
     <Content Include="Resources\Spelling\**" Exclude="Resources\Spelling\.gitattributes" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\native\cotabby-retype\models\**" Link="Resources\RetypeModels\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\native\cotabby-retype\target\release\cotabby_retype.dll"
+             Condition="Exists('..\..\native\cotabby-retype\target\release\cotabby_retype.dll')"
+             Link="runtimes\win-x64\native\cotabby_retype.dll"
+             CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

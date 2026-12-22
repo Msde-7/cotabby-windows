@@ -22,6 +22,16 @@ public sealed record SuggestionSettings
     public static SuggestionSettings Default { get; } = new();
 
     public bool Enabled { get; init; } = true;
+
+    /// <summary>When false, AI ghost-text completions stay off while typo/layout fixes still run.</summary>
+    public bool CompletionsEnabled { get; init; } = true;
+
+    /// <summary>Uses the native Rust retype engine for English/Hebrew typos, context fixes, and layout switching.</summary>
+    public bool RetypeEnabled { get; init; } = true;
+
+    /// <summary>Automatically switches English/Hebrew keyboard layout when both layouts are installed.</summary>
+    public bool AutoSwitchKeyboardLayout { get; init; }
+
     public PauseState? Pause { get; init; }
     public bool PauseOnBatterySaver { get; init; } = false;
 

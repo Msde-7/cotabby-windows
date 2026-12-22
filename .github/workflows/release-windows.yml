@@ -32,6 +32,15 @@ jobs:
         with:
           dotnet-version: '9.0.x'
 
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build and test Rust retype engine
+        working-directory: native/cotabby-retype
+        run: |
+          cargo test --release
+          cargo build --release
+
       - name: Restore
         run: dotnet restore Cotabby.sln
 
@@ -81,6 +90,14 @@ jobs:
           $appVersion = (Get-Item (Join-Path $root 'Cotabby.dll')).VersionInfo.ProductVersion
           if ($appVersion -and -not $appVersion.StartsWith($version)) {
             throw "Packaged app reports version '$appVersion' but VERSION is '$version'"
+          }
+
+          foreach ($requiredRetype in @(
+            'runtimes/win-x64/native/cotabby_retype.dll',
+            'Resources/RetypeModels/char_lm_en.npz')) {
+            if (-not (Test-Path -LiteralPath (Join-Path $root $requiredRetype) -PathType Leaf)) {
+              throw "Missing required retype artifact: $requiredRetype"
+            }
           }
 
           @(

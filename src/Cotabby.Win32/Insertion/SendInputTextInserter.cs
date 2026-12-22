@@ -198,7 +198,12 @@ public sealed class SendInputTextInserter : ITextInserter
 
         if (typed)
         {
-            if (!await SendBackspacesAsync(target, backspaces, ct).ConfigureAwait(false)) return (false, null);
+            // Send short typo/layout replacements (deletes + corrected text) in one atomic SendInput
+            // batch so losing focus or fast typing mid-edit cannot leave the word half deleted.
+            if (backspaces > 0)
+            {
+                return (Send(target, () => KeySender.SendReplace(backspaces, text), "replace"), null);
+            }
             return (Send(target, () => KeySender.SendText(text), "text"), null);
         }
         return await PasteAsync(target, backspaces, text, stillPlanned, ct).ConfigureAwait(false);

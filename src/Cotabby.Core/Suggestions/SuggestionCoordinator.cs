@@ -1,4 +1,5 @@
 using Cotabby.Core.Context;
+using Cotabby.Core.Correction;
 using Cotabby.Core.Focus;
 using Cotabby.Core.History;
 using Cotabby.Core.Input;
@@ -61,6 +62,8 @@ public sealed partial class SuggestionCoordinator : IAsyncDisposable
     private readonly Func<bool> _batterySaverOn;
     private readonly TimeProvider _clock;
     private readonly TypoCorrectionAdvisor? _typos;
+    private readonly RetypeCorrectionAdvisor? _retype;
+    private readonly IKeyboardLayoutService? _keyboardLayout;
     private readonly ClipboardContextSource? _clipboard;
     private readonly SuggestionDismissalMemory _dismissals = new();
     private readonly SuggestionAnchorCache _anchors;
@@ -165,7 +168,9 @@ public sealed partial class SuggestionCoordinator : IAsyncDisposable
         Func<bool>? batterySaverOn = null,
         TimeProvider? clock = null,
         TypoCorrectionAdvisor? typos = null,
-        IClipboardReader? clipboard = null)
+        IClipboardReader? clipboard = null,
+        RetypeCorrectionAdvisor? retype = null,
+        IKeyboardLayoutService? keyboardLayout = null)
     {
         _hook = hook;
         _focus = focus;
@@ -178,6 +183,8 @@ public sealed partial class SuggestionCoordinator : IAsyncDisposable
         _batterySaverOn = batterySaverOn ?? (() => false);
         _clock = clock ?? TimeProvider.System;
         _typos = typos;
+        _retype = retype;
+        _keyboardLayout = keyboardLayout;
         _clipboard = clipboard is null ? null : new ClipboardContextSource(clipboard, _clock);
         _anchors = new SuggestionAnchorCache(_clock);
         _handleEvent = state => HandleEvent((KeyboardEvent)state!);

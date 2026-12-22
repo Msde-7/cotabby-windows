@@ -1,6 +1,7 @@
 # Build artifacts
 [Bb]in/
 [Oo]bj/
+native/cotabby-retype/target/
 [Ll]og/
 [Ll]ogs/
 [Bb]uild/

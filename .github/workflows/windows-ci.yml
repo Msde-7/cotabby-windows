@@ -35,6 +35,15 @@ jobs:
         with:
           dotnet-version: '9.0.x'
 
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build and test Rust retype engine
+        working-directory: native/cotabby-retype
+        run: |
+          cargo test --release
+          cargo build --release
+
       - name: Restore
         run: dotnet restore Cotabby.sln
 

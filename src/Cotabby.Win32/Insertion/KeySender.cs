@@ -22,6 +22,20 @@ public static class KeySender
 
     public static bool SendText(string text) => Send(SyntheticKeys.Text(HeldModifiers(), text));
 
+    /// <summary>
+    /// Sends <paramref name="backspaces"/> followed by Unicode <paramref name="text"/> in one
+    /// non-interleavable <c>SendInput</c> call so fast typing or focus changes cannot split the edit.
+    /// </summary>
+    public static bool SendReplace(int backspaces, string text)
+    {
+        if (backspaces <= 0) return SendText(text);
+        if (string.IsNullOrEmpty(text)) return SendBackspaces(backspaces);
+        var held = HeldModifiers().ToArray();
+        var batch = SyntheticKeys.Backspaces(held, backspaces);
+        batch.AddRange(SyntheticKeys.Text(held, text));
+        return Send(batch);
+    }
+
     public static bool SendPaste() => Send(SyntheticKeys.Paste(HeldModifiers()));
 
     /// <inheritdoc cref="SyntheticKeys.MenuMask"/>

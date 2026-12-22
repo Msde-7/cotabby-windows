@@ -222,7 +222,8 @@ public sealed partial class SuggestionCoordinator
     /// <param name="hold">For an offered fix, the hook's hold behind its accept key, which gets the key back when nothing is fixed.</param>
     private async Task ApplyCorrectionAsync(
         TypoCorrection correction, bool requiresTrailingSpace, (FocusedField Field, string Preceding)? offered = null,
-        long? keySequence = null, IKeyHold? hold = null)
+        long? keySequence = null, IKeyHold? hold = null, string? switchToLayout = null,
+        TypoCorrectionReplacement? plannedReplacement = null)
     {
         try
         {
@@ -237,8 +238,24 @@ public sealed partial class SuggestionCoordinator
                 GiveBackAcceptKey(hold, "the caret left the word to correct");
                 return;
             }
-            var plan = TypoCorrectionReplacementPlanner.Plan(
-                field.PrecedingText, correction.Word, correction.CorrectedWord, requiresTrailingSpace);
+
+            TypoCorrectionReplacement? plan;
+            if (plannedReplacement is { } explicitPlan)
+            {
+                // Multi-word / layout replacements verify the exact target span still precedes the caret.
+                string livePreceding = SuggestionSessionReconciler.SpaceNormalized(field.PrecedingText);
+                string expectedSpan = SuggestionSessionReconciler.SpaceNormalized(correction.Word);
+                bool matchesSpan = livePreceding.Length >= explicitPlan.DeletingUtf16Count
+                    && livePreceding[..^1].EndsWith(expectedSpan, StringComparison.Ordinal)
+                    && (!requiresTrailingSpace || livePreceding[^1] == ' ');
+                plan = matchesSpan ? explicitPlan : null;
+            }
+            else
+            {
+                plan = TypoCorrectionReplacementPlanner.Plan(
+                    field.PrecedingText, correction.Word, correction.CorrectedWord, requiresTrailingSpace);
+            }
+
             if (plan is not { } fix)
             {
                 GiveBackAcceptKey(hold, "the word to correct changed");
@@ -246,12 +263,19 @@ public sealed partial class SuggestionCoordinator
             }
             // The user kept typing after the word: deleting it now would take their new keys with it.
             if (keySequence is { } decidedAt && Interlocked.Read(ref _keySequence) != decidedAt) return;
+
+            if (switchToLayout is { Length: > 0 })
+            {
+                _keyboardLayout?.SwitchLayout(switchToLayout);
+            }
             if (!await _inserter.ReplaceAsync(field, fix.DeletingUtf16Count, fix.ReplacementText, CancellationToken.None)
                     .ConfigureAwait(false))
             {
                 _logger.LogInformation("The typo fix could not be applied.");
                 return;
             }
+            // Only suppress retries once an automatic edit actually succeeded, never on cancel or rejection.
+            if (keySequence is not null) _lastAutoFixedText = field.PrecedingText;
             // The edit publishes asynchronously. Predicting before it lands could offer the same fix again.
             Post(() =>
             {
