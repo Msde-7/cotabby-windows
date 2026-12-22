@@ -118,7 +118,7 @@ jobs:
             'Extract the complete ZIP into a NEW folder. Run Cotabby.exe as a standard user.'
             'Keep runtimes/win-x64 beside the executable. No .NET installation is required.'
             'This build uses your existing Cotabby settings and model cache.'
-            'Test tabby-2-nano first, then tabby-2-plus when memory permits.'
+            'Test tabby-2-nano first, then tabby-2-mini when memory permits.'
             'Try single-line and multi-line completion, the longest length preset, and a mid-line caret.'
             'Open Settings > Performance. Wait at least two samples; unknown GPU fields show a dash.'
             'Compare GPU readouts with Task Manager while generating suggestions; per-adapter behavior needs live proof.'
@@ -130,11 +130,8 @@ jobs:
             'Credential protection: use dummy values only. Username, verification, card and password inputs should receive no suggestions.'
             'Ordinary writing, email subjects and document-style email bodies should still work.'
             'Browser accessibility metadata varies; this is not complete DOM/autofill parity.'
-            'Check C:\tmp\cotabby-live.log for Model ... loaded and Constrained decode.'
-            'Advanced: Log verbosity applies immediately; the log rotates at 8 MiB keeping three backups, so reopen a tail after a rotation. Logs never contain secret-shaped values.'
-            'Apps: Enable extra field protection, then focus 1Password or Bitwarden (no ghost text) and type prose (must still suggest). An 8+ character mixed-character run pauses suggestions until the next space.'
-            'Advanced: Reduce inference while on battery - unplug and check the posture line; below the threshold ghost text pauses and resumes on AC. Desktops must keep normal behavior.'
-            'Performance: Count suggestion lifecycle events, generate and accept a suggestion, then Refresh counts. Counts are in memory and reset on restart.'
+            'Check %LOCALAPPDATA%\Cotabby\logs\cotabby.log for Model ... loaded and Constrained decode.'
+            'The log starts over at 5 MiB and keeps one older file. It holds typed text only when COTABBY_DEBUG_LOG is set to 1.'
             'Do not share the raw log: it can contain your typed text and local paths.'
           ) | Set-Content -LiteralPath (Join-Path $root README-TEST.txt) -Encoding utf8
 
