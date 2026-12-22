@@ -30,6 +30,8 @@ from `uriva/retype` v0.3.4 and syncs the FuJacob/cotabby Dec 2026 upstream fixes
   them, so names, brands, technical terms and text in other languages stay as typed.
 - Turning **Writing Completions** off again unloads the local model, stops screen reading and
   asks for no suggestions in the background.
+- The tray menu switches for **Typo correction** and **Writing completions** are back. With
+  completions off, the menu hides their options and Settings greys them out.
 - A fix that spans two words (`where ware you`) can be accepted with the accept key.
 - The keyboard layout switches only once the wrong-layout word was replaced.
 - `tbh`, `sdk` and `otp` are no longer rewritten.

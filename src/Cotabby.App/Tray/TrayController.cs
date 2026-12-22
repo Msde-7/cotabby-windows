@@ -26,10 +26,14 @@ public sealed class TrayController : IDisposable
     private readonly MenuItem _statusItem = new() { IsEnabled = false };
     private readonly MenuItem _wordCountItem = new() { IsEnabled = false };
     private readonly MenuItem _enabledItem = new() { Header = "Enabled", IsCheckable = true };
+    private readonly MenuItem _typoItem = new() { Header = "Typo correction", IsCheckable = true };
+    private readonly MenuItem _completionsItem = new() { Header = "Writing completions", IsCheckable = true };
     private readonly MenuItem _pauseMenu = new() { Header = "Pause" };
     private readonly MenuItem _resumeItem = new() { Header = "Resume" };
+    private readonly Separator _contextSeparator = new();
     private readonly MenuItem _clipboardItem = new() { Header = "Include Clipboard Context", IsCheckable = true };
     private readonly MenuItem _screenItem = new() { Header = "Use Screen Context", IsCheckable = true };
+    private readonly Separator _engineSeparator = new();
     private readonly MenuItem _engineMenu = new() { Header = "Engine" };
     private readonly MenuItem _modelMenu = new() { Header = "Model" };
     private readonly MenuItem _lengthMenu = new() { Header = "Completion length" };
@@ -48,6 +52,13 @@ public sealed class TrayController : IDisposable
         _tray.ForceCreate();
 
         _enabledItem.Click += (_, _) => host.Update(s => s.Enabled = _enabledItem.IsChecked);
+        _typoItem.Click += (_, _) => host.Update(s =>
+        {
+            s.SuppressCompletionsOnTypo = _typoItem.IsChecked;
+            // Turning it on has to turn the engine on too. Turning it off leaves layout switching alone.
+            if (_typoItem.IsChecked) s.RetypeEnabled = true;
+        });
+        _completionsItem.Click += (_, _) => host.Update(s => s.CompletionsEnabled = _completionsItem.IsChecked);
         _resumeItem.Click += (_, _) => host.Update(s => s.Pause = null);
         foreach (var duration in Enum.GetValues<PauseDuration>())
         {
@@ -101,8 +112,8 @@ public sealed class TrayController : IDisposable
         foreach (var item in new Control[]
                  {
                      _statusItem, _wordCountItem, new Separator(),
-                     _enabledItem, _pauseMenu, _resumeItem, new Separator(),
-                     _clipboardItem, _screenItem, new Separator(),
+                     _enabledItem, _typoItem, _completionsItem, _pauseMenu, _resumeItem, _contextSeparator,
+                     _clipboardItem, _screenItem, _engineSeparator,
                      _engineMenu, _modelMenu, _lengthMenu, new Separator(),
                      settingsItem, welcomeItem, reportItem, new Separator(),
                      versionItem, quitItem,
@@ -133,6 +144,7 @@ public sealed class TrayController : IDisposable
     {
         var settings = _host.Settings;
         bool paused = settings.Pause?.IsActive(DateTimeOffset.Now) == true;
+        bool completions = settings.CompletionsEnabled;
         bool local = settings.Engine == EngineKind.Local;
 
         _statusItem.Header = _statusOverride ?? _host.Status().Text;
@@ -143,16 +155,27 @@ public sealed class TrayController : IDisposable
         _wordCountItem.Visibility = Ui.Shown(settings.ShowTrayWordCount && words > 0);
 
         _enabledItem.IsChecked = settings.Enabled;
+        _typoItem.IsChecked = settings.RetypeEnabled && settings.SuppressCompletionsOnTypo;
+        _typoItem.IsEnabled = settings.Enabled;
+        _completionsItem.IsChecked = completions;
+        _completionsItem.IsEnabled = settings.Enabled;
         _pauseMenu.Visibility = Ui.Shown(settings.Enabled && !paused);
         _resumeItem.Visibility = Ui.Shown(settings.Enabled && paused);
+        // Everything below only shapes completions.
+        _contextSeparator.Visibility = Ui.Shown(completions);
+        _clipboardItem.Visibility = Ui.Shown(completions);
         _clipboardItem.IsChecked = settings.ClipboardContext;
+        _screenItem.Visibility = Ui.Shown(completions);
         _screenItem.IsChecked = settings.ScreenContext && _host.ScreenContextAvailable;
 
+        _engineSeparator.Visibility = Ui.Shown(completions);
+        _engineMenu.Visibility = Ui.Shown(completions);
         Check(_engineMenu, settings.Engine.ToString());
         // The local model is only loaded for the local engine, as upstream hides its Model row.
-        _modelMenu.Visibility = Ui.Shown(local);
+        _modelMenu.Visibility = Ui.Shown(completions && local);
+        _lengthMenu.Visibility = Ui.Shown(completions);
         // Listing the models reads the models folder, so a built menu waits until it is open to be seen.
-        if (local && (menuOpen || _modelMenu.Items.Count == 0)) RebuildModelMenu();
+        if (completions && local && (menuOpen || _modelMenu.Items.Count == 0)) RebuildModelMenu();
 
         var (low, high) = WordCountPreset.Clamp(settings.CustomLowWords, settings.CustomHighWords);
         _customLengthItem.Header = $"Custom ({low}–{high} words)";
