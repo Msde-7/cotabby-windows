@@ -234,7 +234,7 @@ jobs:
           $notes.Add('')
           $notes.Add('### Verification')
           $notes.Add('')
-          $notes.Add('- Windows CI on this commit runs the full test suite, the synthetic real-UI-Automation credential proof and a GPU counter/persistence smoke test.')
+          $notes.Add('- Windows release CI runs the Rust engine tests and the Core and Inference test projects, and loads the extracted CPU runtime without a model.')
           $notes.Add('- The published ZIP is extracted and every member is hashed against the packaged manifest before upload.')
           $notes.Add('- Live model decoding, physical GPU readings, per-adapter behavior and browser/application credential coverage remain owner-verified.')
           $notes.Add('- Inference stays local: no telemetry and no cloud completion. Do not share raw logs; they can contain typed text.')

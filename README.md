@@ -172,7 +172,7 @@ Settings live in `%APPDATA%\Cotabby\settings.json`, models in `%LOCALAPPDATA%\Co
 | Suggestions kept to the conversation they were made for, and refreshed when the text on screen changes | Ported |
 | Emoji picker with skin tone, gender, recents and popularity | Ported |
 | Slash macros | Ported |
-| Autocorrect with seven bundled dictionaries | Ported |
+| Autocorrect | Ported, with the offline retype engine for English and Hebrew in place of the dictionaries |
 | OpenAI-compatible endpoint engine, with streamed partial suggestions | Ported |
 | Clipboard, app and extended context | Ported |
 | Pause controls, per-app disable, battery saver and Energy Saver pause, terminal and sign-in exclusions | Ported |
@@ -226,7 +226,7 @@ Issues and pull requests are welcome. Behavior should match upstream unless Wind
 - [llama.cpp](https://github.com/ggerganov/llama.cpp) and [LLamaSharp](https://github.com/SciSharp/LLamaSharp) for local inference.
 - [H.NotifyIcon](https://github.com/HavenDV/H.NotifyIcon) for the tray icon.
 - [GitHub gemoji](https://github.com/github/gemoji) and Hugging Face for the emoji data and the downloadable models.
-- [SymSpell](https://github.com/wolfgarbe/SymSpell) by Wolf Garbe for autocorrect. The frequency dictionaries come from [Google Ngrams](https://books.google.com/ngrams) and licensed SCOWL and Hunspell word lists.
+- [SymSpell](https://github.com/wolfgarbe/SymSpell) by Wolf Garbe for checking suggested words. The frequency dictionaries come from [Google Ngrams](https://books.google.com/ngrams) and licensed SCOWL and Hunspell word lists.
 
 ## License
 

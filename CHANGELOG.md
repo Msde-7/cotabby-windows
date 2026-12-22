@@ -23,6 +23,18 @@ from `uriva/retype` v0.3.4 and syncs the FuJacob/cotabby Dec 2026 upstream fixes
   - `#930`: expanded secret scrubbing, password-manager exclusions, and bounded Cotypist import.
   - `#917`: pinned Hugging Face commit URLs and fail-closed SHA-256 checksum verification for all built-in models.
 
+### Fixed
+
+- Typo fixes come only from the retype engine and its list of 99 common misspellings
+  (`recieve`, `definately`). The dictionary corrector removed in 0.8.6 no longer runs behind
+  them, so names, brands, technical terms and text in other languages stay as typed.
+- Turning **Writing Completions** off again unloads the local model, stops screen reading and
+  asks for no suggestions in the background.
+- A fix that spans two words (`where ware you`) can be accepted with the accept key.
+- The keyboard layout switches only once the wrong-layout word was replaced.
+- `tbh`, `sdk` and `otp` are no longer rewritten.
+- Hebrew is again among the default dictionaries that check suggested words.
+
 ### Changed
 
 - Kept a single Windows keyboard hook, atomic `SendInput` batch replacement with
@@ -34,6 +46,176 @@ from `uriva/retype` v0.3.4 and syncs the FuJacob/cotabby Dec 2026 upstream fixes
   `cargo test --release` and `cargo build --release`, and the release verification
   confirms `runtimes/win-x64/native/cotabby_retype.dll` and
   `Resources/RetypeModels/char_lm_en.npz` exist before zipping.
+
+## 0.8.9 — 2026-12-21
+
+### Fixed
+
+- Automatic typo correction now checks the word as soon as the app shows the space.
+  The next letter used to cancel a fix while Cotabby waited to request a completion.
+- Keys typed during a correction now arrive after the replacement, in order.
+- A skipped or rejected replacement no longer prevents a later attempt on the same word.
+- Cotabby checks that the original field still has focus before sending each batch
+  of keys. It checks sign-in and verification metadata before reading field text.
+  This adapts the focus check from [Cotabby #923](https://github.com/FuJacob/cotabby/pull/923).
+
+Regression tests cover fast typing, keys arriving during a replacement, and focus changes.
+The bundled models, memory requirements, and self-contained Windows x64 ZIP layout are unchanged.
+
+## 0.8.8 — 2026-12-21
+
+The release workflow stopped during testing. Version 0.8.9 includes these changes.
+
+## 0.8.7 — 2026-12-21
+
+### Fixed
+
+- Ordinary English and Hebrew typos are corrected again. The retype-derived engine now runs
+  retype's deterministic stages before the neural abstention gate: the curated English
+  misspelling table (`definately` → `definitely`, `recieve` → `receive`, `becuase` → `because`,
+  `tomorow` → `tomorrow`), single-character repetition (`helllo` → `hello`), adjacent
+  transposition (`wrold` → `world`, `teh` → `the`, `adn` → `and`, `thsi` → `this`) and
+  single-character omission, with retype's Zipf, competitor-gap and character-LM thresholds.
+  Previously only the neural gate ran, and it keeps almost every common typo, so corrections
+  rarely fired and only completions appeared.
+- A typo replacement is now sent as one `SendInput` batch with its deletes, so losing the
+  foreground mid-edit can no longer leave the word half deleted.
+
+## 0.8.6 — 2026-12-21
+
+### Changed
+
+- Made the built-in English and Hebrew neural typo engine the only typo-correction path in
+  `CorrectionAdvisor`. Removed SymSpell/dictionary fallback from typo correction (including while
+  models are loading, unavailable, or for other languages) and removed the `NeuralCorrections`
+  toggle and `Spelling dictionaries` picker from **Settings → Writing** and the system tray menu.
+  Existing `settings.json` keys still deserialize cleanly without error.
+- Renamed **1. Typo correction** to **1. Neural typo correction** and simplified the status text
+  to `Neural typo correction only`.
+
+## 0.8.5 — 2026-12-21
+
+### Changed
+
+- Reorganized **Settings → Writing** into exact execution order with a live status summary line
+  at the top: **1. Typo correction** (runs first on finished words; `Typo correction`,
+  `Neural typo models`, `Offer corrections`, `Auto-fix after Space`, and `Spelling dictionaries`)
+  and **2. Full autocomplete** (runs after typo correction passes; off unloads the local model
+  and dims `Length`, `Acceptance`, `Profile`, and `Context`).
+- Matched the system tray menu labels and order (`Typo correction`, `Neural typo models`,
+  `Full autocomplete`) and simplified the status text (`Typo correction only · Neural models`,
+  `Typo correction only · Dictionaries`, `Autocomplete and typo correction are off`).
+- Rewrote descriptions in plain language, removing "calibrated abstention gate" jargon.
+
+### Fixed
+
+- Wired `Rows.Toggle` to `Checked`/`Unchecked` (under `SettingsContext`'s refresh guard) so UI
+  Automation `TogglePattern.Toggle()` saves settings and updates row dimming like a mouse click.
+
+### Included since 0.8.4
+
+- Send chat-completions instruction as system message to prevent prompt echoes (`a7ec18c`).
+
+## 0.8.4 — 2026-12-21
+
+### Fixed
+
+- Visually dim disabled Settings rows (`Opacity = 0.45`, matching planned rows) so turning off
+  **Writing Completions**, **Typo Corrections**, or **Offer Corrections on Typo** clearly greys
+  out the dependent rows and switches.
+
+## 0.8.3 — 2026-12-21
+
+### Fixed
+
+- Reset each Settings pane's scroll position to the top when switching panes via the sidebar (and
+  reset search results scroll when typing a new query), so **Settings → Writing** always opens
+  showing the top-level **Features** card instead of staying scrolled down to **Context**.
+  Search-result jumps still scroll to the matched row.
+
+## 0.8.2 — 2026-12-21
+
+### Changed
+
+- Moved all writing and typo correction on/off switches into a top-level **Features** card at the
+  top of **Settings → Writing** (**Writing Completions**, **Typo Corrections**, **Offer Corrections
+  on Typo**, **Automatically Fix Typos**, and **Neural Typo Corrections**), with **Spelling
+  Dictionaries** directly below.
+
+## 0.8.1 — 2026-12-21
+
+Adds a **Writing Completions** toggle so Cotabby can run in typo-correction-only mode using the
+bundled offline English and Hebrew neural typo models without loading the completion model or
+generating ghost-text suggestions.
+
+### Added
+
+- `CompletionsEnabled` setting (default `true` for backward compatibility) in `SuggestionSettings`
+  and `AppSettings`, exposed as **Enable Writing Completions** at the top of **Settings → Writing**
+  and as a checkable **Writing Completions** item in the system tray menu.
+- When completions are turned off:
+  - English and Hebrew automatic/offered neural typo corrections stay active (behind the existing
+    credential-field gate).
+  - Ghost-text generation, anchor restores, prompt prewarming, post-correction/post-accept
+    prefetching, endpoint prewarming, and screen OCR are skipped.
+  - The local completion model is unloaded to free memory and is not loaded on startup until
+    completions are turned back on.
+  - Post-correction `Tab` ownership is skipped so the next `Tab` passes through to the host.
+  - Status text reports `Ready · Neural typo corrections only` (or `Ready · Typo corrections only`
+    when neural corrections are off), completion-only rows in **Settings → Writing** are disabled,
+    and completion-only tray menu items are hidden.
+- Unit tests in `SuggestionCoordinatorNeuralCorrectionTests` and `SettingsStoreTests`.
+
+### Included since 0.8.0
+
+- Batched short Windows typo corrections in one `SendInput` call (`676e976`).
+- Automatic English and Hebrew typo fixes enabled by default before completion (`ba354fd`).
+
+## 0.8.0 — 2026-12-21
+
+This adds Phase 0 and Phase 1 of the retype neural correction architecture. The CharGRU,
+TypoMLP, ContextGRU/BPE, keyboard aligner, skip-bigram index, and noisy-channel typo engine
+are now ported to C# and connected to Cotabby's existing correction advisor and coordinator.
+
+### Added
+
+- Dev-only export pipeline in `tools/retype-export/`. It converts pinned retype `.npz` models
+  and wordfreq data into versioned `.cbin` files under
+  `src/Cotabby.Core/Resources/Correction/`, with `manifest.json` (commit, sizes, SHA-256) and
+  `NOTICE.md` (retype MIT notice and wordfreq attribution). It also produces the golden-vector
+  and decision fixtures.
+- C# correction runtime in `Cotabby.Core/Correction/`: `CBinReader`, `CharacterGruModel`,
+  `TypoMlpModel`, `BpeTokenizer`, lazy `ContextGruLanguageModel`, `CorrectionModelSet`,
+  `KeyboardAligner`, `FrequencyLexicon`, `SkipBigramIndex`, `TypoFeatureExtractor`,
+  `TypoEngine`, `WordDecision`, and `WordDecisionEngine`.
+- Composite correction advisor through `ICorrectionAdvisor` and `CorrectionAdvisor`. Retype is
+  the single authority for English and Hebrew once its engine is ready. SymSpell still handles
+  other languages and acts as the fallback when neural corrections are off, still loading, or
+  failed to load.
+- Settings entries: a "Neural Typo Corrections" toggle in Writing, on by default, and the
+  correction settings snapshot on `SuggestionSettings`.
+- Input and layout groundwork: `KeyboardEvent` now has `ScanCode`, `IsExtended`, and
+  `TimestampTicks`, filled by `KeyboardHook`; `IKeyboardLayoutService`, `LayoutCodes`,
+  `PhysicalKeymap` for US and IL, and `WindowsKeyboardLayoutService` for HKL enumeration and
+  `WM_INPUTLANGCHANGEREQUEST` switching.
+- Tests for golden-vector parity on every model, aligner, skip-bigram, and typo-engine parity,
+  the decision corpus, zero-FP sweeps over 1,362 words, advisor and coordinator integration,
+  layout and keyboard events, and the `tools/Cotabby.Tools.CorrectionBench` benchmark. Latency
+  budgets pass on Linux: CharGRU 0.41 to 0.52 ms against a 0.5 ms budget, typo gate 2.1 to
+  2.7 ms against 4 ms, and the ContextGRU pass about 3.1 to 3.4 ms against 5 ms.
+
+### Notes
+
+- Phase 2 (word-boundary layout switching tracker, engine, and coordinator apply), Phase 3
+  (context and extended typo kinds), and Phase 4 (stats, tray, and packaging UX) are not in
+  this change. See `docs/retype-neural-correction-phase-0-1.md`.
+- Core tests on Linux passed 2,508 of 2,512. The 4 failures are pre-existing locale-dependent
+  macro tests that also fail on the untouched baseline.
+- Memory after loading both languages is about 103 MB managed heap, above the 40 MB target in
+  the architecture. Shrinking it is a follow-up.
+- The local release ZIP includes the correction resources, `NOTICE.md`, third-party notices,
+  and the license, and its extraction check verifies them. The release workflow still needs
+  the matching required-file update; the current GitHub token lacks `workflow` scope.
 
 ## 0.7.1 — 2026-12-13
 
