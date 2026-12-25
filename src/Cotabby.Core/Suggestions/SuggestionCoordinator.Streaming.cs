@@ -123,6 +123,7 @@ public sealed partial class SuggestionCoordinator
         _session = grown;
         stream.Rendered = completion.Predicted;
         _overlay.Update(grown.VisibleText);
+        PublishOffer(grown);
         _logger.LogDebug("Streamed suggestion req={ReqId} grew to {Chars} chars.", stream.RequestId, grown.VisibleText.Length);
     }
 
@@ -169,6 +170,7 @@ public sealed partial class SuggestionCoordinator
         var final = Grown(current, completion);
         _session = final;
         _overlay.Update(final.VisibleText);
+        PublishOffer(final);
         _logger.LogDebug("Final answer req={ReqId} replaced the streamed suggestion ({Chars} chars).", final.RequestId, final.VisibleText.Length);
         PrefetchContinuation(final, atOffer: true);
     }

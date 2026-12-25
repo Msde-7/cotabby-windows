@@ -1,6 +1,7 @@
 using Cotabby.Core.Context;
 using Cotabby.Core.Focus;
 using Cotabby.Core.History;
+using Cotabby.Core.Input;
 using Cotabby.Core.Suggestions;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -137,6 +138,23 @@ public sealed class SuggestionCoordinatorContextTests : CoordinatorHarness
     }
 
     [Fact]
+    public async Task ABrowserTabTitleThatFlashes_KeepsTheSuggestion()
+    {
+        Focus.Focus(Fields.Text("", process: "chrome") with { FieldId = "composer", WindowTitle = "Google Chat" });
+        Engine.Completion = _ => " world again";
+        Type("hello");
+        await Shown(" world again");
+
+        Focus.Replace(Focus.Current! with { WindowTitle = "Ann messaged you" });
+        int reads = Focus.Refreshes;
+
+        await Eventually(
+            () => Focus.Refreshes >= reads + 2 || Overlay.Text != " world again", "the suggestion is checked against the field twice");
+        await KeysHandled();
+        Assert.Equal(" world again", Overlay.Text);
+    }
+
+    [Fact]
     public async Task AnEditorsUnsavedMark_KeepsTheSuggestion()
     {
         Focus.Focus(Fields.Text("") with { FieldId = "doc", WindowTitle = "notes - Notepad" });
@@ -153,11 +171,12 @@ public sealed class SuggestionCoordinatorContextTests : CoordinatorHarness
     [Fact]
     public async Task AnAnswerForTheOldConversation_IsNotShownInTheNewOne()
     {
-        Focus.Focus(Fields.Text("") with { FieldId = "composer", WindowTitle = "Chat with Ann" });
+        Focus.Focus(Fields.Text("hell") with { FieldId = "composer", WindowTitle = "Chat with Ann" });
         var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Engine.Hold = hold;
-        Type("hello");
-        await Eventually(() => !Engine.Requests.IsEmpty, "the request is generating");
+        // One key, so no second request can follow and rightly answer for the new conversation.
+        Type("o");
+        await Eventually(() => Engine.Parked > 0, "the request is generating");
 
         Focus.Replace(Focus.Current! with { WindowTitle = "Chat with Bob" });
         hold.SetResult();
@@ -239,9 +258,14 @@ public sealed class SuggestionCoordinatorContextTests : CoordinatorHarness
     private sealed class ScreenReader : IScreenTextReader
     {
         public volatile string Topic = "the budget spreadsheet for the quarterly review";
+        public volatile string? LastField;
 
-        public Task<ScreenCapture?> ReadAsync(FocusedField field, VisualContextConfiguration configuration, CancellationToken ct) =>
-            Task.FromResult<ScreenCapture?>(new ScreenCapture([new OcrLine($"Please read {Topic} before Friday", 0.95f)], null, null));
+        public Task<ScreenCapture?> ReadAsync(FocusedField field, VisualContextConfiguration configuration, CancellationToken ct)
+        {
+            LastField = field.FieldId;
+            return Task.FromResult<ScreenCapture?>(
+                new ScreenCapture([new OcrLine($"Please read {Topic} before Friday", 0.95f)], null, null));
+        }
     }
 
     /// <param name="settle">How long focus must stay before the first read, which is never at once in the app.</param>
@@ -253,6 +277,24 @@ public sealed class SuggestionCoordinatorContextTests : CoordinatorHarness
             refreshInterval: TimeSpan.FromMilliseconds(20));
         Coordinator.Settings = SuggestionSettings.Default with { ScreenContext = true };
         return reader;
+    }
+
+    [Theory]
+    [InlineData("Verification code", false)]
+    [InlineData("", true)]
+    public async Task ASignInOrSearchField_IsNeverCapturedAndEndsTheLastCapture(string label, bool search)
+    {
+        var reader = WatchTheScreen();
+        var notes = Fields.Text("") with { FieldId = "notes" };
+        Focus.Focus(notes);
+        await Eventually(() => Coordinator.ScreenContext!.For(notes) is not null, "the screen is read");
+
+        Focus.Focus(Fields.Text("", singleLine: true) with { FieldId = "closed", Label = label, IsSearchField = search });
+        await Settled();
+        await Task.Delay(100);
+
+        Assert.Equal("notes", reader.LastField);
+        Assert.Null(Coordinator.ScreenContext!.For(notes));
     }
 
     [Fact]
@@ -315,6 +357,56 @@ public sealed class SuggestionCoordinatorContextTests : CoordinatorHarness
         await Eventually(() => Engine.Cancelled.Contains("hello world"), "the continuation for the old screen is dropped");
 
         Assert.True(Hook.Press(Keys.Tab()), "the second press still belongs to the continuation");
+    }
+
+    [Fact]
+    public async Task ChangedScreenText_WaitsWhileTheUserIsAccepting()
+    {
+        var reader = WatchTheScreen();
+        Engine.Completion = r => r.ScreenContext.Contains("travel") ? " see you there" : " world again soon";
+        Type("hello");
+        await Shown(" world again soon");
+        var sinceAccept = System.Diagnostics.Stopwatch.StartNew();
+        Hook.Press(Keys.Tab());
+        await Shown(" again soon");
+
+        reader.Topic = "the travel plans for the conference in Lisbon";
+
+        await Shown(" see you there");
+        Assert.True(sinceAccept.ElapsedMilliseconds >= 450, "the suggestion was replaced right after an accept");
+    }
+
+    [Fact]
+    public async Task AWaitingScreenChange_IsDroppedWithTheSuggestion()
+    {
+        var reader = WatchTheScreen();
+        Engine.Completion = _ => " world again";
+        Type("hello");
+        await Shown(" world again");
+        Hook.Press(Keys.Tab());
+        await Shown(" again");
+        reader.Topic = "the travel plans for the conference in Lisbon";
+        await Eventually(() => Log.Entries.Any(e => e.Message.StartsWith("Changed screen text waits")), "the change waits");
+
+        Hook.Press(Keys.Special(KeyKind.Escape, Keys.VkEscape));
+        await Task.Delay(700);
+
+        await StaysHidden();
+        Assert.DoesNotContain(Engine.Requests, r => r.ScreenContext.Contains("travel"));
+    }
+
+    [Fact]
+    public async Task SelectingText_KeepsTheScreenContext()
+    {
+        WatchTheScreen();
+        Engine.Completion = _ => " world again";
+        Type("hello");
+        await Shown(" world again");
+
+        Focus.Focus(Focus.Current! with { HasSelection = true });
+        await Settled();
+
+        Assert.NotNull(Coordinator.ScreenContext!.For(Focus.Current!));
     }
 
     [Fact]

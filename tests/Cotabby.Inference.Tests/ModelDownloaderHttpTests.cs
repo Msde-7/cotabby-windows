@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using Cotabby.Core.Models;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -41,6 +42,7 @@ public sealed class ModelDownloaderHttpTests : IDisposable
         Id = "http",
         DisplayName = "http",
         DownloadUrl = _url + "model.gguf",
+        Sha256 = Convert.ToHexStringLower(SHA256.HashData(File256K)),
         ApproxSizeBytes = File256K.Length,
         ContextLength = 4096,
     };

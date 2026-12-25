@@ -31,7 +31,7 @@ internal static class TypingHistorySection
                 .Tagged("history personalize personalization learn phrases my writing"),
             r.Toggle("Record What I Type",
                 "Saves the text of fields where Cotabby is active, encrypted on this PC. "
-                + "Password fields, terminals, and disabled apps are never recorded.",
+                + "Password fields, password managers, terminals, and disabled apps are never recorded.",
                 s => s.TypingHistoryRecording, (s, v) => s.TypingHistoryRecording = v)
                 .EnabledWhen(_ => store.Status == TypingHistoryStatus.Ready)
                 .Tagged("history record privacy learn my writing"),
@@ -97,7 +97,8 @@ internal static class TypingHistorySection
     {
         int records = store.RecordCount;
         var answer = MessageBox.Show(
-            "This removes every recorded and imported entry and its encryption key. It can't be undone.",
+            "This removes every recorded and imported entry, its encryption key, and any diagnostic logs Cotabby saved. "
+            + "It can't be undone.",
             records > 0 ? $"Delete all {records:N0} typing history entries?" : "Delete all typing history?",
             MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel);
         if (answer == MessageBoxResult.OK) store.DeleteAll();

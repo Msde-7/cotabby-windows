@@ -24,7 +24,7 @@ public sealed class VisualContextExcerptSelectorTests
     private static OcrLine[] Lines(params string[] texts) => texts.Select(t => new OcrLine(t, 1f)).ToArray();
 
     private static string Select(IReadOnlyList<OcrLine> lines, int budget) =>
-        VisualContextExcerptSelector.Select(lines, "", Focus, budget);
+        VisualContextExcerptSelector.Select(lines, "", Focus, composerBottom: 1, budget);
 
     [Fact]
     public void PreservesNamesDeadlinesAndAmountsAfterConfidenceFiltering()
@@ -57,14 +57,14 @@ public sealed class VisualContextExcerptSelectorTests
         ];
         Assert.Equal(
             "Please send the project agenda",
-            VisualContextExcerptSelector.Select(lines, "My current draft", focusBounds: null, maxCharacters: 4000));
+            VisualContextExcerptSelector.Select(lines, "My current draft", focusBounds: null, composerBottom: null, maxCharacters: 4000));
     }
 
     [Fact]
     public void WithoutGeometryPrefersRecentLinesAndHonorsBudget()
     {
         var lines = Lines("Old conversation", "New conversation");
-        Assert.Equal("New conversation", VisualContextExcerptSelector.Select(lines, "", focusBounds: null, maxCharacters: 16));
+        Assert.Equal("New conversation", VisualContextExcerptSelector.Select(lines, "", focusBounds: null, composerBottom: null, maxCharacters: 16));
         Assert.Equal("", Select(lines, budget: 0));
     }
 
@@ -85,7 +85,7 @@ public sealed class VisualContextExcerptSelectorTests
     public void SkipsCandidateThatDoesNotFitAndKeepsFillingWithSmallerOnes()
     {
         var lines = Lines("short a", "a much longer line of text here", "newest");
-        Assert.Equal("short a\nnewest", VisualContextExcerptSelector.Select(lines, "", focusBounds: null, maxCharacters: 15));
+        Assert.Equal("short a\nnewest", VisualContextExcerptSelector.Select(lines, "", focusBounds: null, composerBottom: null, maxCharacters: 15));
     }
 
     /// <summary>Duplicates are found case-insensitively after sanitizing, and the earliest copy stays.</summary>
@@ -95,7 +95,7 @@ public sealed class VisualContextExcerptSelectorTests
         var lines = Lines("Hello There friend", "hello there friend", "Other line here");
         Assert.Equal(
             "Hello There friend\nOther line here",
-            VisualContextExcerptSelector.Select(lines, "", focusBounds: null, maxCharacters: 4000));
+            VisualContextExcerptSelector.Select(lines, "", focusBounds: null, composerBottom: null, maxCharacters: 4000));
     }
 
     /// <summary>Prompt-shaped punctuation becomes spaces and collapses, but digits survive.</summary>
@@ -103,6 +103,39 @@ public sealed class VisualContextExcerptSelectorTests
     public void SanitizesPunctuationButKeepsNumbers()
     {
         Assert.Equal("Invoice 42 450", Select([new OcrLine("Invoice #42: $450!", 1f)], budget: 4000));
+    }
+
+    [Fact]
+    public void DropsTheDraftAndTheControlsUnderIt()
+    {
+        // The draft was read before its last keys, with the composer's toolbar under it.
+        OcrLine[] lines =
+        [
+            Line("For 2027 Metallica has announced shows", x: 0.4, y: 0.5),
+            Line("what is in", x: 0.4, y: 0.12),
+            Line("4 5.6 Sol", x: 0.4, y: 0.05),
+            Line("Sidebar item below the caret", x: 0, y: 0.05),
+        ];
+        Assert.Equal("For 2027 Metallica has announced shows\nSidebar item below the caret", Select(lines, budget: 4000));
+        Assert.Equal(
+            "For 2027 Metallica has announced shows\n4 5.6 Sol\nSidebar item below the caret",
+            VisualContextExcerptSelector.Select(lines, "", Focus, composerBottom: null, maxCharacters: 4000));
+    }
+
+    [Fact]
+    public void KeepsTheThreadBelowAReplyFieldNearTheTop()
+    {
+        OcrLine[] lines =
+        [
+            Line("Video title and channel name", x: 0.4, y: 0.95),
+            Line("Cancel Comment", x: 0.4, y: 0.8),
+            Line("Great breakdown of the 2027 tour dates", x: 0.4, y: 0.6),
+            Line("Does anyone know if Toronto is included", x: 0.4, y: 0.5),
+        ];
+        Assert.Equal(
+            string.Join('\n', lines[0].Text, lines[2].Text, lines[3].Text),
+            VisualContextExcerptSelector.Select(
+                lines, "", FromBottomLeft(0.4, 0.85, 0.4, 0.04), composerBottom: 1 - 0.77, maxCharacters: 4000));
     }
 
     [Fact]

@@ -21,6 +21,12 @@ internal static class ShortcutsPane
                 s => s.DoubleTapAcceptsAll && s.AcceptWord.IsBound,
                 (s, v) => s.DoubleTapAcceptsAll = v && s.AcceptWord.IsBound)
                 .Tagged("double-tap twice tab tab press twice accept all"),
+            r.Toggle("Tab Moves to Next Field",
+                "In one-line fields such as form inputs, Tab moves to the next field instead of accepting. "
+                + "Chat apps and editors keep accepting with Tab. Accept Entire Suggestion keeps working on its own key. "
+                + "Only applies while Accept Word is Tab and the double tap is off.",
+                s => s.TabLeavesSingleLineFields, (s, v) => s.TabLeavesSingleLineFields = v)
+                .Tagged("tab form forms next field navigation single line one line input move focus tab order"),
             r.Shortcut(GlobalShortcut.Toggle,
                 "Turn Cotabby on or off from anywhere without opening the system tray.")
                 .Tagged("global on off hotkey pause enable disable keybind binding")),

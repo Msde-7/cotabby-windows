@@ -111,6 +111,12 @@ public sealed class SuggestionAvailabilityTests
                 Settings, Fields.Text("alice", singleLine: true) with { Label = "Email or phone" }));
 
     [Fact]
+    public void DisabledReason_SearchField() =>
+        Assert.Equal(
+            SearchFieldDetector.BlockedReason,
+            SuggestionAvailability.DisabledReason(Settings, Fields.Text("budget", singleLine: true) with { IsSearchField = true }));
+
+    [Fact]
     public void DisabledReason_SelectedText() =>
         Assert.Equal(
             "Text is selected.",

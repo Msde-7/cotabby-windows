@@ -56,8 +56,8 @@ public sealed partial class SuggestionCoordinator
         _sessionPrefetched = false;
         _expectedPreceding = preceding;
         _streamingRequestId = streamed ? requestId : null;
-        PublishOffer();
         _overlay.Show(text, field.CaretRect, StyleFor(field, correction), field);
+        PublishOffer(session);
         if (correction is null) Metrics.RecordShown(latencyMs);
         _logger.LogInformation("Suggestion shown req={ReqId} latency={Ms}ms chars={Chars}", requestId, latencyMs, text.Length);
         _logger.LogDebug("Suggestion text req={ReqId} \"{Text}\"", requestId, LogText.Escape(text));
@@ -66,11 +66,8 @@ public sealed partial class SuggestionCoordinator
         // A partial is still growing, so the words after it are not known yet.
         if (!streamed) PrefetchContinuation(session, atOffer: true);
 
-        // A queued press only counts while the key is still owned. Later it would accept unseen text.
-        bool acceptQueued = _queuedAccept && _ownership is { } owned && _clock.GetTimestamp() < owned.ExpiresAt;
+        // A press swallowed while this was loading is not replayed: the user had not seen this text.
         _ownership = null;
-        _queuedAccept = false;
-        if (acceptQueued && correction is null) Accept(all: false, isRepeat: true);
     }
 
     /// <summary>
@@ -148,13 +145,23 @@ public sealed partial class SuggestionCoordinator
     private OverlayStyle StyleFor(FocusedField field, TypoCorrection? correction) =>
         OverlayStylePolicy.StyleFor(_settings.DisplayMode, field, correction is not null);
 
-    private void PublishOffer()
+    /// <summary>Lets the accept keys take what the overlay now shows of <paramref name="session"/>.</summary>
+    private void PublishOffer(SuggestionSession session)
     {
+        if (_sessionField is not { } field) return;
         var settings = _settings;
-        var process = _sessionField?.ProcessName;
         _offer = new Offer(
-            AcceptWordKeyFor(process),
-            ShortcutResolver.AcceptAll(process, settings.ShortcutOverrides, settings.AcceptAll));
+            AcceptWordKeyIn(field),
+            ShortcutResolver.AcceptAll(field.ProcessName, settings.ShortcutOverrides, settings.AcceptAll),
+            session.RequestId,
+            session.Consumed + (_overlay.TruncatedText ?? session.VisibleText).Length);
+    }
+
+    /// <summary>The key that accepts a word in a field, unbound where Tab is left to the form.</summary>
+    private KeyBinding AcceptWordKeyIn(FocusedField field)
+    {
+        var key = AcceptWordKeyFor(field.ProcessName);
+        return TabFieldNavigation.LeavesField(field, key, _settings) ? KeyBinding.Unbound : key;
     }
 
     private void ClearSession()
@@ -179,6 +186,7 @@ public sealed partial class SuggestionCoordinator
         }
         ResetAcceptKeyState();
         ClearSession();
+        SettleDeferredScreenChange();
         _prediction = null;
         _work.Cancel();
         // Typing through to the end clears the session without coming here, which keeps its continuation.
@@ -189,6 +197,5 @@ public sealed partial class SuggestionCoordinator
     {
         _doubleTap.Reset();
         _ownership = null;
-        _queuedAccept = false;
     }
 }

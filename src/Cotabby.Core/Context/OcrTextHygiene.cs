@@ -11,7 +11,18 @@ public sealed record OcrLine(string Text, float Confidence = 1f, OcrBounds? Boun
 public readonly record struct OcrBounds(double X, double Y, double Width, double Height)
 {
     public double Right => X + Width;
+    public double Bottom => Y + Height;
     public double MidY => Y + Height / 2;
+
+    /// <summary>
+    /// True when the center of <paramref name="other"/> is inside. The center allows for a line that
+    /// the recognizer merged with a glyph just outside.
+    /// </summary>
+    public bool ContainsCenterOf(OcrBounds other)
+    {
+        double midX = other.X + other.Width / 2;
+        return midX >= X && midX <= Right && other.MidY >= Y && other.MidY <= Bottom;
+    }
 }
 
 /// <summary>
@@ -144,6 +155,41 @@ public static class OcrTextHygiene
         return new GraphemeString(joined).Prefix(Math.Max(0, maxChars));
     }
 
+    /// <summary>
+    /// Whether <paramref name="excerpt"/> shows a line that neither <paramref name="previous"/> nor the
+    /// field's own text accounts for, which is evidence that something other than the user's typing
+    /// changed the screen.
+    /// </summary>
+    /// <remarks>
+    /// Lines compare as lowercase words, a line with fewer than four letters is noise, and the field's
+    /// text may end in a caret read as a letter. A line that disappears is no evidence: a growing field
+    /// scrolls the page, and the recognizer drops lines it read last time.
+    /// </remarks>
+    /// <param name="fieldTexts">The field's text from before and after the capture, so words accepted meanwhile count as its own.</param>
+    public static bool ShowsUnexplainedText(string excerpt, string previous, IEnumerable<string> fieldTexts)
+    {
+        var known = previous.Split('\n').Select(Comparable).ToHashSet();
+        var fields = fieldTexts.Select(Comparable).ToList();
+        return excerpt.Split('\n').Select(Comparable).Any(line =>
+        {
+            if (line.EnumerateRunes().Count(Rune.IsLetter) < 4 || known.Contains(line)) return false;
+            string withoutCaret = line[^1] is 'i' or 'l' or '1' ? line[..^1].TrimEnd() : line;
+            return !fields.Any(field => field.Contains(withoutCaret, StringComparison.Ordinal));
+        });
+    }
+
+    /// <summary>Lowercase words joined by single spaces. Readings of the same pixels differ most in punctuation and spacing.</summary>
+    private static string Comparable(string text)
+    {
+        var words = new StringBuilder(text.Length);
+        foreach (var scalar in text.ToLowerInvariant().EnumerateRunes())
+        {
+            if (Rune.IsLetterOrDigit(scalar)) words.Append(scalar);
+            else if (words.Length > 0 && words[^1] != ' ') words.Append(' ');
+        }
+        return words.ToString().TrimEnd();
+    }
+
     private static IEnumerable<string> Tokens(string text) =>
         text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
 }
@@ -154,7 +200,10 @@ public static class OcrTextHygiene
 /// </summary>
 public static class VisualContextExcerptSelector
 {
-    public static string Select(IReadOnlyList<OcrLine> lines, string fieldText, OcrBounds? focusBounds, int maxCharacters)
+    /// <param name="focusBounds">The field's column on the caret's line.</param>
+    /// <param name="composerBottom">Where the field and the controls right under it end, or null when unknown.</param>
+    public static string Select(
+        IReadOnlyList<OcrLine> lines, string fieldText, OcrBounds? focusBounds, double? composerBottom, int maxCharacters)
     {
         if (maxCharacters <= 0) return "";
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -163,6 +212,7 @@ public static class VisualContextExcerptSelector
         for (int index = 0; index < lines.Count; index++)
         {
             var line = lines[index];
+            if (line.Bounds is { } place && focusBounds is { } caret && IsComposerLine(place, caret, composerBottom)) continue;
             string text = PromptContextSanitizer.Sanitize(OcrTextHygiene.CleanNormalized([line], field, maxChars: maxCharacters));
             if (text.Length == 0 || !seen.Add(text.ToLowerInvariant())) continue;
             double score;
@@ -199,6 +249,19 @@ public static class VisualContextExcerptSelector
             }
         }
         return string.Join('\n', selected.OrderBy(s => s.Index).Select(s => s.Text));
+    }
+
+    /// <summary>
+    /// Whether a line is the draft being written or the controls under it. They sit closest to the
+    /// caret, so they would lead the excerpt, and a base model then continues the draft by copying
+    /// the send button or model name that follows it on screen. Text further down is kept: a reply box
+    /// can sit above the thread it answers.
+    /// </summary>
+    private static bool IsComposerLine(OcrBounds line, OcrBounds focus, double? composerBottom)
+    {
+        bool sameColumn = line.Right >= focus.X && line.X <= focus.Right;
+        // A host can report a field that does not hold the caret. The caret's line still goes.
+        return sameColumn && line.MidY >= focus.Y && line.MidY <= Math.Max(composerBottom ?? focus.Bottom, focus.Bottom);
     }
 }
 

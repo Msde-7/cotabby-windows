@@ -49,6 +49,9 @@ public sealed record FocusedField
     /// <summary>True if the field is a password field, where suggestions must be suppressed.</summary>
     public required bool IsSecure { get; init; }
 
+    /// <summary>True for a search box of a web page or web app, which is left to the app.</summary>
+    public bool IsSearchField { get; init; }
+
     /// <summary>True when a non-empty range of text is selected.</summary>
     public bool HasSelection { get; init; }
 
@@ -110,6 +113,16 @@ public sealed record FocusedField
 
     /// <summary>True when <paramref name="other"/> is the same field of the same process, whatever its text, title or caret.</summary>
     public bool IsSameField(FocusedField other) => ProcessId == other.ProcessId && FieldId == other.FieldId;
+
+    /// <summary>
+    /// This read with the title from <paramref name="previous"/> when it is the same field and no
+    /// title could be read. Windows has no foreground window for a moment while activation moves,
+    /// and a missing title would otherwise look like another conversation.
+    /// </summary>
+    public FocusedField WithKnownTitle(FocusedField? previous) =>
+        WindowTitle.Length == 0 && previous is not null && IsSameField(previous)
+            ? this with { WindowTitle = previous.WindowTitle }
+            : this;
 }
 
 /// <summary>Screen rectangle in physical pixels.</summary>

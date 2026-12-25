@@ -68,28 +68,71 @@ public sealed class FileLoggerProvider : ILoggerProvider
     {
         lock (_gate)
         {
-            if (_writer is not { } writer) return;
+            if (_writer is null) return;
             try
             {
-                writer.WriteLine(line);
+                _writer.WriteLine(line);
                 // A tray app can run for weeks, so the log is also rotated while it runs.
-                if (writer.BaseStream.Position < _maxBytes || !RotationDue) return;
+                if (_writer.BaseStream.Position < _maxBytes || !RotationDue) return;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 // A full disk drops the line. Logging must never take the caller down.
                 return;
             }
-            _writer = null;
-            try
+            CloseWriter();
+            _writer = OpenFirstAvailable();
+        }
+    }
+
+    private void CloseWriter()
+    {
+        try
+        {
+            _writer?.Dispose();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Every line was flushed as it was written, so closing loses nothing.
+        }
+        _writer = null;
+    }
+
+    /// <summary>
+    /// Deletes every log file, rotated, fallback and crash logs included, and starts a new one. A
+    /// file another process holds is left. Never throws.
+    /// </summary>
+    public void DeleteLogs()
+    {
+        lock (_gate)
+        {
+            CloseWriter();
+            foreach (var file in LogFiles())
             {
-                writer.Dispose();
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                // Every line was flushed as it was written, so closing loses nothing.
+                try
+                {
+                    File.Delete(file);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // Held by another copy of the app.
+                }
             }
             _writer = OpenFirstAvailable();
+        }
+    }
+
+    private string[] LogFiles()
+    {
+        try
+        {
+            // cotabby.log with cotabby.old.log, cotabby.alt.log and the like next to it.
+            return Directory.GetFiles(
+                Path.GetDirectoryName(_paths[0])!, Path.GetFileNameWithoutExtension(_paths[0]) + ".*");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return [];
         }
     }
 

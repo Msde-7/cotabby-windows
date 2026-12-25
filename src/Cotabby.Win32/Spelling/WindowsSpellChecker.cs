@@ -80,6 +80,8 @@ public sealed class WindowsSpellChecker(ISpellingLexicon fallback) : ISpellingLe
         SpellingDictionaryLanguage.Hebrew => "he-IL",
         SpellingDictionaryLanguage.Italian => "it-IT",
         SpellingDictionaryLanguage.Russian => "ru-RU",
+        SpellingDictionaryLanguage.Turkish => "tr-TR",
+        SpellingDictionaryLanguage.Macedonian => "mk-MK",
         _ => "en-US",
     };
 

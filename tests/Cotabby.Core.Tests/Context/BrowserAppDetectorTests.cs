@@ -60,6 +60,8 @@ public sealed class BrowserAppDetectorTests
     [InlineData("Slack")]
     [InlineData("Discord")]
     [InlineData("Notion")]
+    [InlineData("Claude")]
+    [InlineData("Signal")]
     public void IsElectronEditor_CoversTheNamedEditors(string processName)
     {
         Assert.True(BrowserAppDetector.IsElectronEditor(processName));

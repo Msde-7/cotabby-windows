@@ -50,6 +50,9 @@ public partial class GhostOverlayWindow : Window, IOverlayPresenter
     private double _sizeMultiplier = 1.0;
     private double _sizeFloor = GhostFontSizeLimits.DefaultFloor;
     private double _sizeCeiling = GhostFontSizeLimits.DefaultCeiling;
+    private bool _matchHostSize;
+    private bool _bold;
+    private bool _italic;
     private bool _fadeInEnabled;
     private Duration _fadeIn = Duration.Automatic;
     private OverlayStyle _style;
@@ -60,8 +63,8 @@ public partial class GhostOverlayWindow : Window, IOverlayPresenter
 
     // The field the current show was anchored in, when the caller passed one.
     private FocusedField? _field;
-    // The host's face and size in DIPs before the user's size setting, or null for the default look.
-    private (GhostFace Face, double Size)? _hostFont;
+    // The host's face and size in DIPs before the user's size and style settings, or null for the default look.
+    private (GhostFace Face, double Size, bool IsGuess)? _hostFont;
     // A host-matched size only grows within one field and host font, so the ghost never shrinks
     // under the user while samples come and go.
     private string? _fontKey;
@@ -91,8 +94,13 @@ public partial class GhostOverlayWindow : Window, IOverlayPresenter
         _settings = settings;
         _userColor = GhostTextPalette.Resolve(settings.GhostTextColor);
         _opacity = Math.Clamp(settings.GhostTextOpacity, 0.1, 1.0);
-        _sizeMultiplier = Math.Clamp(settings.GhostTextSizeMultiplier, 0.5, 2.0);
-        (_sizeFloor, _sizeCeiling) = GhostFontSizeLimits.Normalized(settings.GhostFontSizeFloor, settings.GhostFontSizeCeiling);
+        _matchHostSize = settings.MatchHostTextSize;
+        _sizeMultiplier = _matchHostSize ? 1 : Math.Clamp(settings.GhostTextSizeMultiplier, 0.5, 2.0);
+        (_sizeFloor, _sizeCeiling) = _matchHostSize
+            ? (0, 0)
+            : GhostFontSizeLimits.Normalized(settings.GhostFontSizeFloor, settings.GhostFontSizeCeiling);
+        _bold = settings.GhostTextBold;
+        _italic = settings.GhostTextItalic;
         _fadeInEnabled = settings.FadeInSuggestions && settings.FadeInSeconds > 0;
         _fadeIn = _fadeInEnabled
             ? new Duration(TimeSpan.FromSeconds(settings.FadeInSeconds))
@@ -139,6 +147,8 @@ public partial class GhostOverlayWindow : Window, IOverlayPresenter
         }
     }
 
+    public string? TruncatedText { get; private set; }
+
     /// <summary>Lays out the remaining text again at the last anchor until the next show moves it.</summary>
     public void Update(string text)
     {
@@ -177,11 +187,10 @@ public partial class GhostOverlayWindow : Window, IOverlayPresenter
 
     private void ApplyFont(ScreenRect anchor)
     {
-        // A card is not lined up with the host's text, so it keeps one readable size.
         if (_style != OverlayStyle.Inline)
         {
             UseDefaultFace();
-            GhostText.FontSize = GhostFontSizeLimits.Clamped(CardFontSize * _sizeMultiplier, _sizeFloor, _sizeCeiling);
+            GhostText.FontSize = GhostFontSizeLimits.Clamped(CardSize(anchor) * _sizeMultiplier, _sizeFloor, _sizeCeiling);
             return;
         }
         if (anchor.Height <= 1) return;
@@ -192,6 +201,7 @@ public partial class GhostOverlayWindow : Window, IOverlayPresenter
             GhostText.FontFamily = _measurer.Family(font.Face.Family);
             GhostText.FontWeight = FontWeight.FromOpenTypeWeight(Math.Clamp(font.Face.Weight, 1, 999));
             GhostText.FontStyle = font.Face.Italic ? FontStyles.Italic : FontStyles.Normal;
+            ApplyUserStyle();
             GhostText.FontSize = Math.Round(
                 GhostFontSizeLimits.Clamped(font.Size * _sizeMultiplier, _sizeFloor, _sizeCeiling), 2);
             // Ideal layout keeps the advances the match was measured with.
@@ -206,20 +216,41 @@ public partial class GhostOverlayWindow : Window, IOverlayPresenter
             caretHeightDip * FontSizePerCaretHeight * _sizeMultiplier, _sizeFloor, _sizeCeiling), 1);
     }
 
+    /// <summary>
+    /// A card is not lined up with the host's text, so it keeps one readable size unless the user
+    /// asked for the host's. A size guessed from the caret box is no better than the fixed one.
+    /// </summary>
+    private double CardSize(ScreenRect anchor) =>
+        _matchHostSize && _field is { } field && ReportsHostText(field)
+            && ResolveHostFont(field, anchor) is { IsGuess: false } font
+            ? font.Size
+            : CardFontSize;
+
     private void UseDefaultFace()
     {
         _hostFont = null;
         GhostText.FontFamily = _defaultFamily;
         GhostText.FontWeight = FontWeights.Normal;
         GhostText.FontStyle = FontStyles.Normal;
+        ApplyUserStyle();
         TextOptions.SetTextFormattingMode(GhostText, TextFormattingMode.Display);
+    }
+
+    /// <summary>Adds the user's bold and italic to the face, keeping what the host's text already has.</summary>
+    private void ApplyUserStyle()
+    {
+        if (_bold && GhostText.FontWeight < FontWeights.Bold) GhostText.FontWeight = FontWeights.Bold;
+        if (_italic) GhostText.FontStyle = FontStyles.Italic;
     }
 
     private static bool ReportsHostText(FocusedField field) =>
         field.HostFontName is not null || field.HostFontSizePt is not null || field.SampleWidthPx is > 0;
 
-    /// <summary>The host's face and size in DIPs, from what the host reported about its text.</summary>
-    private (GhostFace Face, double Size)? ResolveHostFont(FocusedField field, ScreenRect anchor)
+    /// <summary>
+    /// The host's face and size in DIPs, from what the host reported about its text. The size is a
+    /// guess while only the caret box backs it.
+    /// </summary>
+    private (GhostFace Face, double Size, bool IsGuess)? ResolveHostFont(FocusedField field, ScreenRect anchor)
     {
         try
         {
@@ -250,7 +281,7 @@ public partial class GhostOverlayWindow : Window, IOverlayPresenter
 
             // A face the host never sized is refined by where its caret lands along the line, and a
             // fit is a measurement, so it replaces the held size even when smaller.
-            if (resolution.Provenance is GhostFontProvenance.CaretDerived or GhostFontProvenance.CaretDerivedCalibrated
+            if (resolution.Provenance.SizeIsCaretBoxGuess()
                 && !field.CaretIsEstimated && field.SampleText is { Length: > 0 } sample && !field.CaretLineRect.IsEmpty)
             {
                 _advanceFit.Record(
@@ -259,7 +290,8 @@ public partial class GhostOverlayWindow : Window, IOverlayPresenter
                     field.IsSingleLine ? HostAdvanceFit.SingleLineMinimumSpan : HostAdvanceFit.MinimumSpan);
             }
             _heldFontSize = _advanceFit.Adopted is { } fit ? fit.Size : Math.Max(_heldFontSize, resolution.Size);
-            return (resolution.Face, _heldFontSize);
+            return (resolution.Face, _heldFontSize,
+                resolution.Provenance.SizeIsCaretBoxGuess() && _advanceFit.Adopted is null);
         }
         catch (Exception) { return null; }
     }
@@ -290,6 +322,7 @@ public partial class GhostOverlayWindow : Window, IOverlayPresenter
 
     private void Render(string text)
     {
+        TruncatedText = null;
         if (_source?.CompositionTarget is null || text.Length == 0)
         {
             SetRows([text]);
@@ -311,7 +344,9 @@ public partial class GhostOverlayWindow : Window, IOverlayPresenter
         var anchor = _anchor;
         double scale = _anchorScale;
         double caretX = LaggedCaretX(anchor);
-        var (left, right) = BandFor(anchor, area, scale);
+        var room = WrapRoom(anchor, area, scale);
+        var (left, right) = GhostWrapBandPolicy.Band(room);
+        double rowHeight = Math.Max(anchor.Height, GhostText.FontSize * scale);
         double firstRowDip = (right - caretX - 1) / scale;
         double bandDip = (right - left) / scale;
         double indentDip = (caretX + 1 - left) / scale;
@@ -321,13 +356,14 @@ public partial class GhostOverlayWindow : Window, IOverlayPresenter
             && bandDip >= MinimumWrapWidthDip && indentDip >= 0 && indentDip < bandDip;
 
         var layout = GhostRowLayout.Make(
-            new GhostRowLayout.Input(text, firstRowDip, canWrap ? bandDip : null, KeycapWidthDip(), _rightToLeft),
+            new GhostRowLayout.Input(text, firstRowDip, canWrap ? bandDip : null, KeycapWidthDip(), _rightToLeft,
+                GhostWrapBandPolicy.RowsThatFit(room, rowHeight)),
             MeasureDip);
         if (layout is null) return false;
+        if (layout.IsTruncated) TruncatedText = layout.ShownHead(text);
 
         bool wrapped = layout.Rows.Count > 1;
-        double rowHeightDip = Math.Max(anchor.Height / scale, GhostText.FontSize);
-        SetRows(layout.Rows, wrapped ? indentDip : 0, rowHeightDip);
+        SetRows(layout.Rows, wrapped ? indentDip : 0, rowHeight / scale);
         TabKeycap.Visibility = layout.ShowsKeycap && !wrapped ? Visibility.Visible : Visibility.Collapsed;
         UpdateLayout();
 
@@ -336,7 +372,7 @@ public partial class GhostOverlayWindow : Window, IOverlayPresenter
         // Inline text continues the line at the caret, on its left for right-to-left text. Wrapped
         // rows start at the band's left edge with the first indented to the caret.
         double x = wrapped ? left : _rightToLeft ? caretX - width - 1 : caretX + 1;
-        double y = anchor.Y + Math.Max(0, (anchor.Height - (wrapped ? rowHeightDip * scale : height)) / 2.0);
+        double y = anchor.Y + Math.Max(0, (anchor.Height - (wrapped ? rowHeight : height)) / 2.0);
         Place(x, y, width, height, area);
         return true;
     }
@@ -430,12 +466,12 @@ public partial class GhostOverlayWindow : Window, IOverlayPresenter
         return lags ? line.X + _measurer.Width(sample, font.Face, font.Size) * scale : anchor.Right;
     }
 
-    private (double Left, double Right) BandFor(ScreenRect anchor, ScreenRect area, double scale)
+    private GhostWrapBandPolicy.Input WrapRoom(ScreenRect anchor, ScreenRect area, double scale)
     {
         var field = _field;
         double? lineLeft = field is { CaretLineRect.IsEmpty: false } ? field.CaretLineRect.X : null;
-        return GhostWrapBandPolicy.Band(new GhostWrapBandPolicy.Input(
-            anchor, field?.FieldRect ?? ScreenRect.Empty, lineLeft, area.X, area.Right, scale));
+        return new GhostWrapBandPolicy.Input(
+            anchor, field?.FieldRect ?? ScreenRect.Empty, lineLeft, area.X, area.Right, area.Bottom, scale);
     }
 
     private static Brush Frozen(Color color)

@@ -28,6 +28,16 @@ public static class ForegroundTarget
         targetPid == 0 || foregroundPid == (uint)targetPid || fieldInForegroundRoot();
 
     /// <summary>
+    /// Whether keys meant for <paramref name="target"/> may be sent while <paramref name="focused"/>
+    /// has the keyboard: not into a secure field, and not into another app's field, whose window
+    /// can cover the target's place and so pass <see cref="Holds"/>. A null focus was not readable,
+    /// which is no sign that it moved.
+    /// </summary>
+    public static bool AcceptsFocus(FocusedField target, FocusedField? focused) =>
+        focused is null
+        || (!focused.IsSecure && (target.ProcessId == 0 || focused.ProcessId == target.ProcessId));
+
+    /// <summary>
     /// Whether the window under the field's center belongs to the same top-level window as the
     /// foreground one. Cotabby's own overlays are click-through, so they are never the window
     /// found there.

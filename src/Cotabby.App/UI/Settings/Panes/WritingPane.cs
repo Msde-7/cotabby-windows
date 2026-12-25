@@ -111,7 +111,7 @@ internal static class WritingPane
                     "Choose which bundled dictionaries Cotabby may use for corrections. "
                     + "With several enabled, Cotabby selects one from the surrounding text.",
                     DictionaryChips(context))
-                    .Tagged("dictionary language multilingual english german spanish french hebrew italian russian")),
+                    .Tagged("dictionary language multilingual english german spanish french hebrew italian russian turkish macedonian")),
             new SettingsCard("Context",
                 r.Toggle("Include Clipboard Context",
                     "Let suggestions reference whatever you most recently copied.",

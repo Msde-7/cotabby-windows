@@ -69,8 +69,12 @@ public class OpenAICompatibleEndpointConfigurationTests
         Assert.Null(lan.DefaultOllamaGenerateUrl);
         Assert.Equal(OpenAICompatibleHostScope.LocalNetwork, lan.HostScope);
         Assert.Equal(
-            "Cotabby will send typed text and any enabled context to this server on your local network.",
+            "Cotabby will send typed text, any enabled context, and your API key, if you entered one, "
+            + "to this server on your local network without encryption.",
             lan.PrivacyWarning);
+        Assert.Equal(
+            "Cotabby will send typed text and any enabled context to this server on your local network.",
+            Configuration("https://10.0.0.5:8443/v1").PrivacyWarning);
 
         var hosted = Configuration("https://models.example.com/custom/v1");
         Assert.Equal("https://models.example.com/custom/v1", hosted.BaseUrl.AbsoluteUri);
@@ -147,7 +151,7 @@ public class OpenAICompatibleEndpointConfigurationTests
             .Select(error => new OpenAICompatibleEndpointException(error).Message)
             .ToHashSet();
 
-        Assert.Equal(3, descriptions.Count);
+        Assert.Equal(4, descriptions.Count);
         Assert.Equal(
             "Public endpoints must use HTTPS. HTTP is limited to this PC or the local network.",
             new OpenAICompatibleEndpointException(OpenAICompatibleEndpointError.InsecurePublicHttp).Message);
@@ -172,6 +176,12 @@ public class OpenAICompatibleEndpointConfigurationTests
     [Theory]
     [InlineData("fdic.gov", OpenAICompatibleHostScope.PublicInternet)]
     [InlineData("fcc.example", OpenAICompatibleHostScope.PublicInternet)]
+    [InlineData("fe80.example.com", OpenAICompatibleHostScope.PublicInternet)]
+    // 00fd::1, outside fc00::/7 even though its text starts with "fd".
+    [InlineData("fd::1", OpenAICompatibleHostScope.PublicInternet)]
+    [InlineData("febf::1", OpenAICompatibleHostScope.LocalNetwork)]
+    [InlineData("fe80::1%12", OpenAICompatibleHostScope.LocalNetwork)]
+    [InlineData("0:0:0:0:0:0:0:1", OpenAICompatibleHostScope.Loopback)]
     [InlineData("fd12:3456::1", OpenAICompatibleHostScope.LocalNetwork)]
     [InlineData("fe80::1", OpenAICompatibleHostScope.LocalNetwork)]
     public void HostScope_TreatsPrivatePrefixesAsLocalOnlyOnAddresses(string host, OpenAICompatibleHostScope expected) =>

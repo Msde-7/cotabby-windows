@@ -23,6 +23,16 @@ public class TypoCaseTransferTests
     }
 
     [Theory]
+    [InlineData("Isk", "ışık", "Işık")]
+    [InlineData("ISTNBUL", "istanbul", "İSTANBUL")]
+    [InlineData("İstnbul", "istanbul", "İstanbul")]
+    public void CasesTurkishByTurkishRules(string source, string correction, string expected)
+    {
+        Assert.Equal(
+            expected, TypoCaseTransfer.Apply(source, correction, SpellingDictionaryLanguage.Turkish.CaseCulture()));
+    }
+
+    [Theory]
     // A decomposed capital is one uppercase letter, and the correction's first grapheme is cased as a whole.
     [InlineData("E\u0301cloe", "e\u0301cole", "E\u0301cole")]
     [InlineData("E\u0301CLOE", "école", "ÉCOLE")]

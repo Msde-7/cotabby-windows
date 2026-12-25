@@ -23,6 +23,7 @@ public static class GhostTextPalette
         ("#14B8A6", "Teal"),
         ("#06B6D4", "Cyan"),
         ("#6366F1", "Indigo"),
+        ("#FFFFFF", "White"),
     ];
 
     /// <summary>The color for a stored id, or null when the theme default applies.</summary>

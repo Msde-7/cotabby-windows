@@ -62,30 +62,43 @@ internal static class AppearancePane
                 .Tagged("badge keycap tip label tab")),
         new SettingsCard("Ghost Text",
             r.Stacked("Ghost Text Color",
-                "The color of the inline suggestion. Automatic adapts to light and dark.", Swatches(r.Context))
-                .Tagged("theme dark light tint highlight shade"),
+                "The color of the inline suggestion. Automatic adapts to light and dark. White suits dark editors.",
+                Swatches(r.Context))
+                .Tagged("theme dark light white tint highlight shade"),
+            r.Labeled("Ghost Text Style",
+                "Draw suggestions bold, italic, or both. Accepted text keeps the field's own style.",
+                StyleChips(r.Context))
+                .Tagged("bold italic font weight slant emphasis"),
             r.Slider("Ghost Text Opacity", "How faint the inline suggestion looks before you accept it.",
                 MinOpacity, 1.0, 0.1, v => $"{v * 100:0}%",
                 s => s.GhostTextOpacity, (s, v) => s.GhostTextOpacity = v)
                 .Tagged("transparency fade alpha translucent dim brightness visibility"),
+            r.Toggle("Match Original Text Size",
+                "Draw suggestions at exactly the size of the text you are typing. "
+                + "The size settings below are set aside while this is on.",
+                s => s.MatchHostTextSize, (s, v) => s.MatchHostTextSize = v)
+                .Tagged("match same size original host font size text size exact native actual size"),
             r.Slider("Ghost Text Size",
                 "Fine-tune how large suggestions appear. Lower it if the ghost text looks too big.",
                 MinSize, MaxSize, 0.1, v => $"{v * 100:0}%",
                 s => s.GhostTextSizeMultiplier, (s, v) => s.GhostTextSizeMultiplier = v)
-                .Tagged("font scale bigger smaller larger zoom multiplier"),
+                .Tagged("font scale bigger smaller larger zoom multiplier")
+                .EnabledWhen(s => !s.MatchHostTextSize),
             // Each limit pushes the other along so the floor never sits above the ceiling.
             r.Slider("Smallest Ghost Text",
                 "Suggestions never render below this size, even in fields that report tiny text.",
                 GhostFontSizeLimits.MinimumFloor, GhostFontSizeLimits.MaximumFloor, 1, v => $"{v:0}",
                 s => s.GhostFontSizeFloor,
                 (s, v) => (s.GhostFontSizeFloor, s.GhostFontSizeCeiling) = (v, Math.Max(s.GhostFontSizeCeiling, v)))
-                .Tagged("smallest minimum floor limit min tiny too small point size clamp font"),
+                .Tagged("smallest minimum floor limit min tiny too small point size clamp font")
+                .EnabledWhen(s => !s.MatchHostTextSize),
             r.Slider("Largest Ghost Text",
                 "Suggestions never render above this size, even in fields with very large text.",
                 GhostFontSizeLimits.MinimumCeiling, GhostFontSizeLimits.MaximumCeiling, 1, v => $"{v:0}",
                 s => s.GhostFontSizeCeiling,
                 (s, v) => (s.GhostFontSizeCeiling, s.GhostFontSizeFloor) = (v, Math.Min(s.GhostFontSizeFloor, v)))
-                .Tagged("largest maximum ceiling cap limit max too big oversized point size clamp font")));
+                .Tagged("largest maximum ceiling cap limit max too big oversized point size clamp font")
+                .EnabledWhen(s => !s.MatchHostTextSize)));
 
     private static double Mirror(double fade) => Math.Round(FastestFade + SlowestFade - fade, 2);
 
@@ -99,7 +112,9 @@ internal static class AppearancePane
         context.OnRefresh(() =>
         {
             var settings = context.Settings;
-            typed.FontSize = ghost.FontSize = PreviewFontSize * settings.GhostTextSizeMultiplier;
+            typed.FontSize = ghost.FontSize = PreviewFontSize * (settings.MatchHostTextSize ? 1 : settings.GhostTextSizeMultiplier);
+            ghost.FontWeight = settings.GhostTextBold ? FontWeights.Bold : FontWeights.Normal;
+            ghost.FontStyle = settings.GhostTextItalic ? FontStyles.Italic : FontStyles.Normal;
             ghost.Opacity = settings.GhostTextOpacity;
             if (GhostTextPalette.Resolve(settings.GhostTextColor) is { } color)
             {
@@ -122,6 +137,20 @@ internal static class AppearancePane
             MinHeight = 48,
             Child = new StackPanel { Orientation = Orientation.Horizontal, Children = { typed, ghost, hint } },
         }.Themed(Border.BackgroundProperty, "InputBg").Themed(Border.BorderBrushProperty, "CardBorder");
+    }
+
+    private static StackPanel StyleChips(SettingsContext context)
+    {
+        var panel = new StackPanel { Orientation = Orientation.Horizontal };
+        context.OnRefresh(() =>
+        {
+            panel.Children.Clear();
+            panel.Children.Add(Chips.Checkable("Bold", context.Settings.GhostTextBold,
+                () => context.Change(s => s.GhostTextBold = !s.GhostTextBold)));
+            panel.Children.Add(Chips.Checkable("Italic", context.Settings.GhostTextItalic,
+                () => context.Change(s => s.GhostTextItalic = !s.GhostTextItalic)));
+        });
+        return panel;
     }
 
     private static StackPanel Swatches(SettingsContext context)

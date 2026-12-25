@@ -114,6 +114,65 @@ public sealed class CotypistExportImporterTests
         Assert.Single(CotypistExportImporter.RecordsFromExport([.. Encoding.UTF8.GetPreamble(), .. data]));
     }
 
+    private static Dictionary<string, string> Row(string text, string app = "com.apple.mail") =>
+        new() { ["appBundleIdentifier"] = app, ["textUpToCursor"] = text };
+
+    [Fact]
+    public void AFileOverTheSizeLimitIsRefused()
+    {
+        string path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllBytes(path, new byte[1024]);
+
+            Assert.Equal(1024, CotypistExportImporter.ReadExport(path, maximumBytes: 1024).Length);
+            var error = Assert.Throws<CotypistImportException>(
+                () => CotypistExportImporter.ReadExport(path, maximumBytes: 1023));
+            Assert.Contains("larger than 50 MB", error.Message);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void AnExportWithTooManyRowsIsRefused()
+    {
+        var data = Export([.. Enumerable.Range(0, 3).Select(i => Row($"Message number {i} about the plan."))]);
+
+        var error = Assert.Throws<CotypistImportException>(() => CotypistExportImporter.RecordsFromExport(data, rowLimit: 2));
+        Assert.Contains("250,000 rows", error.Message);
+        Assert.Equal(3, CotypistExportImporter.RecordsFromExport(data, rowLimit: 3).Count);
+    }
+
+    [Fact]
+    public void AChainOfEarlySnapshotsCollapsesIntoTheLongestAndASiblingStays()
+    {
+        // All shorter than the grouping prefix, so each lands in its own group.
+        var data = Export(
+            Row("See you at the offsite"),
+            Row("See you at the offsite next week"),
+            Row("See you at the offsite next week, Senad"),
+            Row("See you at the office tomorrow"),
+            // The same text in another app is another writing context.
+            Row("See you at the offsite", app: "com.tinyspeck.slackmacgap"));
+
+        Assert.Equal(
+            ["See you at the office tomorrow", "See you at the offsite", "See you at the offsite next week, Senad"],
+            CotypistExportImporter.RecordsFromExport(data).Select(record => record.Text).Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void ThousandsOfDifferentMessagesWithOneOpeningAreAllKept()
+    {
+        const int count = 2_000;
+        var data = Export([.. Enumerable.Range(0, count).Select(i => Row(
+            $"Thanks for reaching out about your invoice. Ticket alpha{i} bravo{i} charlie{i} delta{i} echo{i} resolved."))]);
+
+        Assert.Equal(count, CotypistExportImporter.RecordsFromExport(data).Count);
+    }
+
     [Fact]
     public void OtherJsonIsRejected()
     {

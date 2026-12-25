@@ -72,10 +72,9 @@ public static class BaseCompletionPromptRenderer
             sections.Add(ContextSection(
                 "notes", $"Notes the writer keeps in mind: {notes}", priority: 40, maxChars: 1300));
         }
-        if (HistorySection(historyExamples) is { } history)
-        {
-            sections.Add(history);
-        }
+        // The sections go from least to most changeable, because everything after the first changed
+        // character is evaluated again. The examples change every few words, more often than the
+        // clipboard or the screen text.
         if (NonEmpty(clipboardContext) is { } clip)
         {
             sections.Add(ContextSection("clipboard", $"On the clipboard: {clip}", priority: 35, maxChars: 400));
@@ -84,6 +83,10 @@ public static class BaseCompletionPromptRenderer
         {
             sections.Add(ContextSection(
                 "screen", $"Nearby on screen: {screen}", priority: screenPriority, maxChars: maxScreenCharacters));
+        }
+        if (HistorySection(historyExamples) is { } history)
+        {
+            sections.Add(history);
         }
         string followingText = new GraphemeString(trailingText).Prefix(MaxFollowingCharacters);
         if (!ScalarSets.IsBlank(followingText))
@@ -132,8 +135,7 @@ public static class BaseCompletionPromptRenderer
     /// <summary>
     /// The user's own earlier sentences, quoted. A base model conditions strongly on nearby text in
     /// the same voice, so a couple of real examples pull its word choice toward how this person
-    /// writes. It sits after the stable preface and before the clipboard: the examples change only
-    /// every few words, so placing them earlier keeps more of the prompt's head cached.
+    /// writes.
     /// <para>
     /// All or nothing, like the following section: a trimmed history section could end on an
     /// unclosed quote, and the model would read the caret text as part of it. Examples are dropped

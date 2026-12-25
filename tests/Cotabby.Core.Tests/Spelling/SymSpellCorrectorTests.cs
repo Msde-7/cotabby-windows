@@ -48,6 +48,18 @@ public class SymSpellCorrectorTests
     }
 
     [Fact]
+    public void TurkishEntriesAndTyposMeetInTurkishLowercase()
+    {
+        using var corrector = TestCorrector.Loaded((Turkish, "İstanbul 900\nistasyon 700\nIşık 400\nışık 400\nIşıl 700"));
+
+        Assert.True(corrector.IsKnownWord("istanbul", Turkish));
+        Assert.True(corrector.IsKnownWord("İSTANBUL", Turkish));
+        Assert.Equal(["istanbul", "istasyon"], corrector.CompletionCandidates("ista", Turkish).Select(c => c.Word));
+        // The two spellings of the same word add up to the most frequent one.
+        Assert.Equal("Işık", corrector.BestCorrection("Işıg", Turkish));
+    }
+
+    [Fact]
     public void KeepsLanguageIndexesSeparate()
     {
         using var corrector = TestCorrector.Loaded((English, "gift 1000\ngive 500"), (German, "gibt 1000\ngift 10"));

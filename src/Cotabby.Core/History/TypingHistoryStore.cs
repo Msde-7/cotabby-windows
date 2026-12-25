@@ -65,6 +65,7 @@ public sealed class TypingHistoryStore : ISuggestionHistoryProvider, ITypingHist
     private readonly TimeSpan _saveDelay;
     private readonly TimeSpan _rebuildInterval;
     private readonly ILogger _logger;
+    private readonly Action? _deleteDiagnosticLogs;
 
     private TypingHistoryPreferences _preferences = TypingHistoryPreferences.Defaults;
     private TypingHistoryStatus _status = TypingHistoryStatus.Loading;
@@ -142,9 +143,11 @@ public sealed class TypingHistoryStore : ISuggestionHistoryProvider, ITypingHist
     /// <param name="loadsArchive">False starts empty and ready without opening the archive.</param>
     /// <param name="saveDelay">How long typing must pause before a background save.</param>
     /// <param name="rebuildInterval">The least time between two starts of a search rebuild.</param>
+    /// <param name="deleteDiagnosticLogs">Deletes the app's logs, which can hold typed text too. Must not throw.</param>
     public TypingHistoryStore(
         TypingHistoryVault vault, TypingHistoryPreferences? preferences = null, bool loadsArchive = true,
-        TimeSpan? saveDelay = null, ILogger? logger = null, TimeSpan? rebuildInterval = null)
+        TimeSpan? saveDelay = null, ILogger? logger = null, TimeSpan? rebuildInterval = null,
+        Action? deleteDiagnosticLogs = null)
     {
         _vault = vault;
         _writer = new TypingHistoryWriter(vault);
@@ -158,6 +161,7 @@ public sealed class TypingHistoryStore : ISuggestionHistoryProvider, ITypingHist
         // at once, so they share one rebuild.
         _rebuildInterval = rebuildInterval ?? TimeSpan.FromSeconds(10);
         _logger = logger ?? NullLogger.Instance;
+        _deleteDiagnosticLogs = deleteDiagnosticLogs;
         if (loadsArchive) _ = LoadArchiveAsync();
         else _status = TypingHistoryStatus.Ready;
     }
@@ -447,7 +451,7 @@ public sealed class TypingHistoryStore : ISuggestionHistoryProvider, ITypingHist
     /// Called with each fresh snapshot of the focused field. Cheap unless the field's text changed.
     /// <paramref name="isAllowed"/> carries Cotabby's own availability rule, so history is only
     /// recorded where Cotabby is active. It is only evaluated once recording is on and the text
-    /// changed. Secure fields and terminals are checked here as well.
+    /// changed. Secure fields, terminals and password managers are checked here as well.
     /// </summary>
     public void Observe(FocusedField? field, Func<bool> isAllowed)
     {
@@ -461,6 +465,7 @@ public sealed class TypingHistoryStore : ISuggestionHistoryProvider, ITypingHist
         int countBefore = _records.Count;
         if (_status != TypingHistoryStatus.Ready || !_preferences.IsRecording
             || field is null || field.IsSecure || IsTerminal(field)
+            || TypingHistoryDefaultExclusions.IsExcluded(field.ProcessName)
             || _preferences.ExcludedApps.Contains(field.ProcessName, StringComparer.OrdinalIgnoreCase))
         {
             FinishActiveRecording();
@@ -678,8 +683,8 @@ public sealed class TypingHistoryStore : ISuggestionHistoryProvider, ITypingHist
         RaiseChanged();
         try
         {
-            var imported = await Task.Run(async () =>
-                CotypistExportImporter.RecordsFromExport(await File.ReadAllBytesAsync(path).ConfigureAwait(false)))
+            var imported = await Task.Run(() =>
+                CotypistExportImporter.RecordsFromExport(CotypistExportImporter.ReadExport(path)))
                 .ConfigureAwait(false);
             lock (_lock)
             {
@@ -718,10 +723,12 @@ public sealed class TypingHistoryStore : ISuggestionHistoryProvider, ITypingHist
 
     /// <summary>
     /// Removes every record, the encrypted file and its key. Also the way out of an archive that
-    /// can no longer be opened: deleting it lets recording start over.
+    /// can no longer be opened: deleting it lets recording start over. The diagnostic logs go first,
+    /// so a failure to delete the archive does not keep them.
     /// </summary>
     public void DeleteAll()
     {
+        _deleteDiagnosticLogs?.Invoke();
         int generation;
         lock (_lock)
         {

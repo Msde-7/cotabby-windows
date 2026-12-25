@@ -74,7 +74,7 @@ public static class CompletionFinalizer
         {
             return null;
         }
-        var candidates = typos?.CompletionCandidates(prefix, preceding, settings.SpellingDictionaries) ?? [];
-        return WordCompletionFallback.Suffix(prefix, references, candidates);
+        var candidates = typos?.CompletionCandidates(prefix, preceding, settings.SpellingDictionaries);
+        return WordCompletionFallback.Suffix(prefix, references, candidates?.Words ?? [], candidates?.CaseCulture);
     }
 }

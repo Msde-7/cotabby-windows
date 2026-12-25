@@ -50,7 +50,7 @@ public abstract record ModelDownloadState
 
     public static int Percent(double fraction) => (int)Math.Round(Math.Clamp(fraction, 0, 1) * 100);
 
-    /// <summary>Formats like aria2's speed column as upstream shows it, for example "12.3 MB/s".</summary>
+    /// <summary>Formats a download speed, for example "12.3 MB/s".</summary>
     public static string FormatSpeed(double bytesPerSecond)
     {
         var c = CultureInfo.InvariantCulture;
@@ -60,7 +60,7 @@ public abstract record ModelDownloadState
         return ((long)bytesPerSecond).ToString(c) + " B/s";
     }
 
-    /// <summary>Formats like aria2's ETA column as upstream shows it, for example "1h 2m 5s" or "1m 15s".</summary>
+    /// <summary>Formats the time left, for example "1h 2m 5s" or "1m 15s".</summary>
     public static string FormatEta(TimeSpan eta)
     {
         long seconds = Math.Max(0, (long)Math.Ceiling(eta.TotalSeconds));

@@ -58,4 +58,14 @@ internal sealed class InMemoryCredentialStore(string? apiKey = null) : IOpenAICo
     public void SaveApiKey(string? apiKey) => _apiKey = apiKey?.Trim() is { Length: > 0 } key ? key : null;
 
     public void DeleteApiKey() => _apiKey = null;
+
+    public string? ApprovedServer { get; set; }
+
+    /// <summary>Makes every read or write of the approval fail, as a file DPAPI cannot decrypt would.</summary>
+    public bool ApprovalFails { get; set; }
+
+    public string? ReadApprovedServer() => ApprovalFails ? throw new IOException("denied") : ApprovedServer;
+
+    public void SaveApprovedServer(string record) =>
+        ApprovedServer = ApprovalFails ? throw new IOException("denied") : record;
 }

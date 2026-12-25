@@ -9,8 +9,10 @@ public class OpenAICompatibleSuggestionEngineTests : IDisposable
 {
     private readonly StubHttpMessageHandler _server = new();
     private readonly OpenAICompatibleApiClient _client;
+    private OpenAICompatibleServerApproval _approval = null!;
 
-    public OpenAICompatibleSuggestionEngineTests() => _client = new OpenAICompatibleApiClient(_server);
+    public OpenAICompatibleSuggestionEngineTests() =>
+        _client = new OpenAICompatibleApiClient(_server, partialInterval: TimeSpan.Zero);
 
     public void Dispose() => _client.Dispose();
 
@@ -31,12 +33,15 @@ public class OpenAICompatibleSuggestionEngineTests : IDisposable
 
     private OpenAICompatibleSuggestionEngine MakeEngine(
         OpenAICompatibleEndpointSettings? settings = null,
-        string? apiKey = null) =>
-        new(
-            _client,
-            new InMemoryCredentialStore(apiKey),
-            settings ?? Settings(),
-            NullLogger<OpenAICompatibleSuggestionEngine>.Instance);
+        string? apiKey = null)
+    {
+        settings ??= Settings();
+        var credentials = new InMemoryCredentialStore(apiKey);
+        // As at the first start after an update, the server in use is approved.
+        _approval = new OpenAICompatibleServerApproval(credentials);
+        _approval.Restore(settings, endpointInUse: true);
+        return new(_client, credentials, _approval, settings, NullLogger<OpenAICompatibleSuggestionEngine>.Instance);
+    }
 
     private static Task<string> Collect(OpenAICompatibleSuggestionEngine engine, CancellationToken ct = default) =>
         engine.GenerateAsync(Request, ct);
@@ -98,12 +103,13 @@ public class OpenAICompatibleSuggestionEngineTests : IDisposable
             "data: {\"choices\":[{\"delta\":{\"content\":\" there\"}}]}\n\ndata: [DONE]\n\n"));
         var engine = MakeEngine();
 
-        engine.UpdateSettings(Settings("http://192.168.1.50:8000", "other-model", OpenAICompatibleApiMode.ChatCompletions));
+        engine.UpdateSettings(Settings(
+            "http://127.0.0.1:11434/other/v1", "other-model", OpenAICompatibleApiMode.ChatCompletions));
         var text = await Collect(engine);
 
         Assert.Equal(" there", text);
         var request = Assert.Single(_server.Requests);
-        Assert.Equal("http://192.168.1.50:8000/v1/chat/completions", request.Url);
+        Assert.Equal("http://127.0.0.1:11434/other/v1/chat/completions", request.Url);
         Assert.Equal("other-model", request.Json.GetProperty("model").GetString());
         Assert.EndsWith("\n\nHello", request.Json.GetProperty("messages")[0].GetProperty("content").GetString());
     }
@@ -122,7 +128,30 @@ public class OpenAICompatibleSuggestionEngineTests : IDisposable
         Assert.Equal(expected, ex.Error);
         Assert.Empty(_server.Requests);
 
+        _approval.Approve(new OpenAICompatibleEndpointConfiguration(Settings()));
         engine.UpdateSettings(Settings());
+        Assert.True(engine.IsReady);
+    }
+
+    [Fact]
+    public async Task UnapprovedServer_GetsNoRequestUntilItIsApproved()
+    {
+        var engine = MakeEngine(Settings("https://models.example.com/v1"), apiKey: "key-123");
+        // The default Ollama server, which would otherwise also be preloaded.
+        engine.UpdateSettings(Settings(modelName: ""));
+
+        var ex = await Assert.ThrowsAsync<OpenAICompatibleEndpointException>(() => Collect(engine));
+        await engine.PrewarmAsync();
+
+        // Reported ahead of the missing model, since no model can be listed before Connect.
+        Assert.Equal(OpenAICompatibleEndpointError.UnapprovedServer, ex.Error);
+        Assert.Equal(
+            "Press Connect to confirm http://127.0.0.1:11434/v1 before Cotabby sends it any text.", ex.Message);
+        Assert.False(engine.IsReady);
+        Assert.Empty(_server.Requests);
+
+        engine.UpdateSettings(Settings());
+        _approval.Approve(new OpenAICompatibleEndpointConfiguration(Settings()));
         Assert.True(engine.IsReady);
     }
 

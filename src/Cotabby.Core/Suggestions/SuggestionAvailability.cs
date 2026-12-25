@@ -32,6 +32,7 @@ public static class SuggestionAvailability
 
         if (field.IsSecure) return "Secure fields are left alone.";
         if (CredentialFieldDetector.IsCredentialField(field)) return CredentialFieldDetector.BlockedReason;
+        if (field.IsSearchField) return SearchFieldDetector.BlockedReason;
         if (field.HasSelection) return "Text is selected.";
         return null;
     }

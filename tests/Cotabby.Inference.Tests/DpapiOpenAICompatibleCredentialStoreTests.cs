@@ -46,6 +46,22 @@ public sealed class DpapiOpenAICompatibleCredentialStoreTests : IDisposable
     }
 
     [Fact]
+    public void TheApprovedServerIsKeptEncryptedAndApartFromTheKey()
+    {
+        var store = new DpapiOpenAICompatibleCredentialStore(_filePath);
+        Assert.Null(store.ReadApprovedServer());
+
+        store.SaveApprovedServer("https://models.example.com:443");
+        store.DeleteApiKey();
+
+        Assert.Equal(
+            "https://models.example.com:443", new DpapiOpenAICompatibleCredentialStore(_filePath).ReadApprovedServer());
+        Assert.Null(store.ReadApiKey());
+        string file = Assert.Single(Directory.GetFiles(Path.GetDirectoryName(_filePath)!));
+        Assert.DoesNotContain("models.example.com", Encoding.Latin1.GetString(File.ReadAllBytes(file)));
+    }
+
+    [Fact]
     public void DeleteIsSafeWhenNothingIsStored()
     {
         var store = new DpapiOpenAICompatibleCredentialStore(_filePath);

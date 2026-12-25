@@ -34,6 +34,7 @@ public class CurrentWordExtractorTests
     {
         Assert.Null(CurrentWordExtractor.Extract("ship via HTTP"));
         Assert.Null(CurrentWordExtractor.Extract("parse JSON"));
+        Assert.Null(CurrentWordExtractor.Extract("ulaşım İBB"));
     }
 
     [Fact]

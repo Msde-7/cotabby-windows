@@ -24,6 +24,7 @@ public sealed class OpenAICompatibleSuggestionEngine : ISuggestionEngine
 
     private readonly OpenAICompatibleApiClient _client;
     private readonly IOpenAICompatibleCredentialStore _credentials;
+    private readonly OpenAICompatibleServerApproval _approval;
     private readonly ILogger<OpenAICompatibleSuggestionEngine> _logger;
     private readonly OllamaPreloadWorkController _preloads = new();
     private volatile Endpoint _endpoint;
@@ -31,11 +32,13 @@ public sealed class OpenAICompatibleSuggestionEngine : ISuggestionEngine
     public OpenAICompatibleSuggestionEngine(
         OpenAICompatibleApiClient client,
         IOpenAICompatibleCredentialStore credentials,
+        OpenAICompatibleServerApproval approval,
         OpenAICompatibleEndpointSettings settings,
         ILogger<OpenAICompatibleSuggestionEngine> logger)
     {
         _client = client;
         _credentials = credentials;
+        _approval = approval;
         _logger = logger;
         _endpoint = Endpoint.Resolve(settings);
     }
@@ -43,7 +46,20 @@ public sealed class OpenAICompatibleSuggestionEngine : ISuggestionEngine
     /// <summary>Replaces the settings snapshot. Requests already in flight keep the old one.</summary>
     public void UpdateSettings(OpenAICompatibleEndpointSettings settings) => _endpoint = Endpoint.Resolve(settings);
 
-    public bool IsReady => _endpoint.Configuration is not null;
+    public bool IsReady => Problem is null;
+
+    /// <summary>What keeps requests from being sent now, or null.</summary>
+    public OpenAICompatibleEndpointException? Problem => ProblemWith(_endpoint);
+
+    private OpenAICompatibleEndpointException? ProblemWith(Endpoint endpoint)
+    {
+        if (endpoint.Configuration is not { } configuration) return new(endpoint.Error!.Value);
+        if (!_approval.Allows(configuration))
+        {
+            return new(OpenAICompatibleEndpointError.UnapprovedServer, configuration.BaseUrl);
+        }
+        return configuration.ModelName.Length == 0 ? new(OpenAICompatibleEndpointError.EmptyModelName) : null;
+    }
 
     public bool SpacingIsExact => false;
 
@@ -51,8 +67,8 @@ public sealed class OpenAICompatibleSuggestionEngine : ISuggestionEngine
         SuggestionRequest request, CancellationToken ct, Action<string>? onPartial = null)
     {
         var endpoint = _endpoint;
-        var configuration = endpoint.Configuration
-            ?? throw new OpenAICompatibleEndpointException(endpoint.Error!.Value);
+        if (ProblemWith(endpoint) is { } problem) throw problem;
+        var configuration = endpoint.Configuration!;
 
         var prompt = CompletionPipeline.EndpointPrompt(request);
         if (prompt.Length == 0) return string.Empty;
@@ -104,13 +120,15 @@ public sealed class OpenAICompatibleSuggestionEngine : ISuggestionEngine
     }
 
     /// <summary>
-    /// Asks the default local Ollama server to load the selected model. Does nothing for any
-    /// other endpoint and never throws. The load is independent of prediction cancellation, so
-    /// typing again cannot abort a cold start that later requests need.
+    /// Asks the default local Ollama server to load the selected model. Does nothing for any other
+    /// endpoint or one that is not ready, and never throws. The load is independent of prediction
+    /// cancellation, so typing again cannot abort a cold start that later requests need.
     /// </summary>
     public Task PrewarmAsync()
     {
-        if (_endpoint.Configuration is not { DefaultOllamaGenerateUrl: not null } configuration)
+        var endpoint = _endpoint;
+        if (ProblemWith(endpoint) is not null
+            || endpoint.Configuration is not { DefaultOllamaGenerateUrl: not null } configuration)
         {
             return Task.CompletedTask;
         }
@@ -140,10 +158,7 @@ public sealed class OpenAICompatibleSuggestionEngine : ISuggestionEngine
         {
             try
             {
-                var configuration = new OpenAICompatibleEndpointConfiguration(settings);
-                return configuration.ModelName.Length == 0
-                    ? new Endpoint(null, OpenAICompatibleEndpointError.EmptyModelName)
-                    : new Endpoint(configuration, null);
+                return new Endpoint(new OpenAICompatibleEndpointConfiguration(settings), null);
             }
             catch (OpenAICompatibleEndpointException ex)
             {

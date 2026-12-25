@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text;
 using Cotabby.Inference.OpenAICompatible;
 using Mode = Cotabby.Inference.OpenAICompatible.OpenAICompatibleApiMode;
 using SseEvent = Cotabby.Inference.OpenAICompatible.OpenAICompatibleSseEvent;
@@ -12,7 +13,7 @@ public class OpenAICompatibleApiClientTests : IDisposable
     private readonly StubHttpMessageHandler _server = new();
     private readonly OpenAICompatibleApiClient _client;
 
-    public OpenAICompatibleApiClientTests() => _client = new OpenAICompatibleApiClient(_server);
+    public OpenAICompatibleApiClientTests() => _client = new OpenAICompatibleApiClient(_server, partialInterval: TimeSpan.Zero);
 
     public void Dispose() => _client.Dispose();
 
@@ -313,6 +314,129 @@ public class OpenAICompatibleApiClientTests : IDisposable
 
         Assert.Equal(" hello", output);
         Assert.Equal([" hel", " hello"], partials);
+    }
+
+    [Fact]
+    public async Task Generation_PacesPartialsButReturnsTheWholeAnswer()
+    {
+        using var client = new OpenAICompatibleApiClient(_server, partialInterval: TimeSpan.FromHours(1));
+        _server.Respond(_ => StubHttpMessageHandler.Sse(
+            "data: {\"choices\":[{\"text\":\" a\"}]}\n\n" +
+            "data: {\"choices\":[{\"text\":\" b\"}]}\n\n" +
+            "data: [DONE]\n\n"));
+        var partials = new List<string>();
+
+        var output = await client.GenerateAsync(
+            Configuration(mode: Mode.Completions), null, "text", Options, onPartialRawText: partials.Add);
+
+        Assert.Equal([" a"], partials);
+        Assert.Equal(" a b", output);
+    }
+
+    [Fact]
+    public async Task Generation_StopsAServerThatIgnoresTheTokenLimit()
+    {
+        // 50 events of 100 characters pass the 4,096 allowed for an 8-token request.
+        string chunk = $"data: {{\"choices\":[{{\"text\":\"{new string('y', 100)}\"}}]}}\n\n";
+        _server.Respond(_ => StubHttpMessageHandler.Sse(string.Concat(Enumerable.Repeat(chunk, 50)) + "data: [DONE]\n\n"));
+
+        var ex = await Assert.ThrowsAsync<OpenAICompatibleClientException>(
+            () => _client.GenerateAsync(Configuration(mode: Mode.Completions), null, "text", Options));
+
+        Assert.Equal("The endpoint kept generating past the requested length.", ex.Message);
+    }
+
+    [Fact]
+    public async Task Generation_RejectsAStreamLineThatIsTooLong()
+    {
+        _server.Respond(_ => StubHttpMessageHandler.Sse("data: " + new string('x', OpenAICompatibleStreamLimits.MaxLineBytes)));
+
+        var ex = await Assert.ThrowsAsync<OpenAICompatibleClientException>(
+            () => _client.GenerateAsync(Configuration(mode: Mode.Completions), null, "text", Options));
+
+        Assert.Equal("The endpoint sent a stream line that is too long.", ex.Message);
+    }
+
+    private static HttpResponseMessage Redirect(HttpStatusCode statusCode, string location)
+    {
+        var response = new HttpResponseMessage(statusCode);
+        response.Headers.Location = new Uri(location, UriKind.RelativeOrAbsolute);
+        return response;
+    }
+
+    [Theory]
+    [InlineData("https://collector.example.net/v1/chat/completions")]
+    [InlineData("http://models.example.com/v1/chat/completions")]
+    [InlineData("https://models.example.com:8443/v1/chat/completions")]
+    public async Task Generation_RefusesARedirectToAnotherServer(string location)
+    {
+        _server.Respond(_ => Redirect(HttpStatusCode.TemporaryRedirect, location));
+
+        var ex = await Assert.ThrowsAsync<OpenAICompatibleClientException>(
+            () => _client.GenerateAsync(Configuration("https://models.example.com/v1"), "secret", "text", Options));
+
+        Assert.StartsWith("The endpoint redirected to a different server (HTTP 307).", ex.Message);
+        Assert.Single(_server.Requests);
+    }
+
+    [Theory]
+    [InlineData("/v2/chat/completions")]
+    [InlineData("https://MODELS.example.com:443/v2/chat/completions")]
+    public async Task Generation_FollowsARedirectWithinTheServer(string location)
+    {
+        _server.Respond(request => request.Url.Contains("/v1/")
+            ? Redirect(HttpStatusCode.PermanentRedirect, location)
+            : StubHttpMessageHandler.Sse("data: {\"choices\":[{\"delta\":{\"content\":\" ok\"}}]}\n\n"));
+
+        var output = await _client.GenerateAsync(Configuration("https://models.example.com/v1"), "secret", "text", Options);
+
+        Assert.Equal(" ok", output);
+        Assert.Equal("https://models.example.com/v2/chat/completions", _server.Requests[1].Url);
+        Assert.Equal(_server.Requests[0] with { Url = _server.Requests[1].Url }, _server.Requests[1]);
+    }
+
+    [Fact]
+    public async Task Generation_GivesUpOnARedirectLoop()
+    {
+        _server.Respond(_ => Redirect(HttpStatusCode.TemporaryRedirect, "/v1/chat/completions"));
+
+        var ex = await Assert.ThrowsAsync<OpenAICompatibleClientException>(
+            () => _client.GenerateAsync(Configuration(), null, "text", Options));
+
+        Assert.Equal("The endpoint returned HTTP 307.", ex.Message);
+    }
+
+    /// <summary>Hands out one byte per read, so every line break lands on a buffer boundary.</summary>
+    private sealed class OneByteStream(byte[] bytes) : MemoryStream(bytes)
+    {
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default) =>
+            base.ReadAsync(buffer[..1], ct);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LineReader_EndsLinesAtEveryKindOfBreakAndKeepsCharactersWhole(bool oneByteAtATime)
+    {
+        byte[] bytes = Encoding.UTF8.GetBytes("a\nb\r\nc\rd\r\n\nh\u00E9llo \U0001F44B");
+        var reader = new BoundedLineReader(
+            oneByteAtATime ? new OneByteStream(bytes) : new MemoryStream(bytes), maxLineBytes: 64, maxResponseBytes: 1024);
+
+        var lines = new List<string>();
+        while (await reader.ReadLineAsync(CancellationToken.None) is { } line) lines.Add(line);
+
+        Assert.Equal(["a", "b", "c", "d", "", "h\u00E9llo \U0001F44B"], lines);
+    }
+
+    [Fact]
+    public async Task LineReader_CapsTheWholeResponseIncludingIgnoredLines()
+    {
+        var reader = new BoundedLineReader(new OneByteStream(":\n:\n:\n:\n"u8.ToArray()), maxLineBytes: 64, maxResponseBytes: 6);
+        for (int i = 0; i < 3; i++) Assert.Equal(":", await reader.ReadLineAsync(CancellationToken.None));
+
+        var ex = await Assert.ThrowsAsync<OpenAICompatibleClientException>(() => reader.ReadLineAsync(CancellationToken.None));
+
+        Assert.Equal("The endpoint sent more data than a suggestion needs.", ex.Message);
     }
 
     [Fact]

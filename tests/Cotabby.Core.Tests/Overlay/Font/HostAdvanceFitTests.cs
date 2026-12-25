@@ -89,6 +89,22 @@ public sealed class HostAdvanceFitTests
         Assert.Null(fit.Adopted);
     }
 
+    [Theory]
+    // A 24 pixel line box guessed as 20.5 where the host paints 17.22 at a 1.375 line height.
+    [InlineData(17.22, 20.5, true)]
+    [InlineData(14.5, 20, true)]
+    [InlineData(13.5, 20, false)]
+    // The caret box bounds the text from above, so a larger fit is a wider face.
+    [InlineData(17, 15, false)]
+    public void AFitMayLandFarBelowTheGuessButNotAboveIt(double hostSize, double guess, bool adopted)
+    {
+        var fit = new HostAdvanceFit();
+        foreach (var c in Captures(hostSize, from: 4)) fit.Record(c.Text, c.CaretX, "line", Arial, guess, _m);
+
+        Assert.Equal(adopted, fit.Adopted is not null);
+        if (fit.Adopted is { } adoptedFit) Assert.InRange(adoptedFit.Size, hostSize - 0.05, hostSize + 0.05);
+    }
+
     [Fact]
     public void ASingleLineFieldFitsFromAShorterSpan()
     {

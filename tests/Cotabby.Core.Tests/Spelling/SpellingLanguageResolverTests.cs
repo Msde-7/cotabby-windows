@@ -45,9 +45,40 @@ public class SpellingLanguageResolverTests
     [InlineData("Penso che dobbiamo parlare di questa coza", Italian)]
     [InlineData("Я думаю что нам нужно поговорить об этом сегодня", Russian)]
     [InlineData("אני חושב שאנחנו צריכים לדבר על זה היום", Hebrew)]
+    [InlineData("Bu cümleyi şimdi Türkçe yazıyorum ve yarın sana gönderecğim", Turkish)]
+    [InlineData("Ќе дојдам утре и ќе ви ја донесам книгата", Macedonian)]
     public void EveryBundledLanguageIsRecognizedAmongAllOfThem(string text, SpellingDictionaryLanguage expected)
     {
         Assert.Equal(expected, _resolver.Resolve(text + " ", "", SpellingDictionaryCatalog.AllLanguages));
+    }
+
+    [Theory]
+    // The sample can hold both alphabets, and the letters nearest the caret decide.
+    [InlineData("Ќе дојдам утре. Мы были в этом городе и ", Russian)]
+    [InlineData("Мы были в этом городе. Ќе дојдам утре и ", Macedonian)]
+    public void TheCyrillicLettersNearestTheCaretTellMacedonianFromRussian(
+        string precedingText, SpellingDictionaryLanguage expected)
+    {
+        Assert.Equal(expected, _resolver.Resolve(precedingText, "", [Russian, Macedonian]));
+    }
+
+    [Fact]
+    public void RussianLettersDoNotNameADictionaryThatIsOff()
+    {
+        Assert.NotEqual(Russian, _resolver.Resolve("Мы были в этом городе ещё вчера ", "", [English, Macedonian]));
+    }
+
+    [Fact]
+    public void TurkishWordsAreScoredWithTurkishCaseRules()
+    {
+        var resolver = new SpellingLanguageResolver(language => language switch
+        {
+            English => "hello 50",
+            Turkish => "İstanbul 50\nışık 50",
+            _ => null,
+        });
+
+        Assert.Equal(Turkish, resolver.Resolve("İSTANBUL IŞIK ", "", [English, Turkish]));
     }
 
     [Fact]

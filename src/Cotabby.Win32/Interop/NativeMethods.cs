@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 
 namespace Cotabby.Win32.Interop;
 
@@ -20,23 +21,29 @@ internal static partial class NativeMethods
     public const int LLKHF_INJECTED = 0x10;
 
     /// <summary>
+    /// The first of the three markers below, drawn anew each launch. With a fixed value, any
+    /// program could stamp its own keys with it and have the hook let them pass unseen.
+    /// </summary>
+    private static readonly int MarkerBase = RandomNumberGenerator.GetInt32(1, int.MaxValue - 2);
+
+    /// <summary>
     /// dwExtraInfo stamped on every key Cotabby sends with SendInput. The hook skips only events
     /// that carry it, so input other software injects (the touch keyboard, AutoHotkey, Mouse
-    /// Without Borders, remote desktop tools) is still seen. The value spells "CTBY".
+    /// Without Borders, remote desktop tools) is still seen.
     /// </summary>
-    public static readonly IntPtr CotabbyInputMarker = new(0x43544259);
+    public static readonly IntPtr CotabbyInputMarker = new(MarkerBase);
 
     /// <summary>
     /// dwExtraInfo on a modifier Cotabby presses again after a batch, because the user still held
-    /// it. The hook drops that press when the user let go of the key before it arrived. "CTBZ".
+    /// it. The hook drops that press when the user let go of the key before it arrived.
     /// </summary>
-    public static readonly IntPtr CotabbyRestoreMarker = new(0x4354425A);
+    public static readonly IntPtr CotabbyRestoreMarker = new(MarkerBase + 1);
 
     /// <summary>
     /// dwExtraInfo on a key the user typed while the hook held keys back, sent again once the hold
-    /// ended. The hook hands it to its handlers like a typed key, since they have not seen it. "CTB[".
+    /// ended. The hook hands it to its handlers like a typed key, since they have not seen it.
     /// </summary>
-    public static readonly IntPtr CotabbyReplayMarker = new(0x4354425B);
+    public static readonly IntPtr CotabbyReplayMarker = new(MarkerBase + 2);
 
     public const int VK_SHIFT = 0x10;
     public const int VK_CONTROL = 0x11;

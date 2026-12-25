@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.WindowsRuntime;
 using Cotabby.Core.Context;
 using Cotabby.Core.Focus;
+using Cotabby.Win32.Focus;
 using Cotabby.Win32.Interop;
 using Microsoft.Extensions.Logging;
 using Windows.Graphics.Imaging;
@@ -23,14 +24,20 @@ public sealed class WindowsScreenTextReader : IScreenTextReader
     // Upstream's crop for the endpoint, in device-independent pixels.
     private const int CropHorizontalPaddingDip = 160;
     private const int CropContextHeightDip = 800;
+
+    /// <summary>The buttons and pickers a composer keeps right under its text, in device-independent pixels.</summary>
+    private const int ComposerChromeHeightDip = 56;
     private const int CacheLimit = 4;
+
+    /// <summary>Far longer than a read takes. Past it recognition counts as stuck and the screen goes unread.</summary>
+    private static readonly TimeSpan RecognitionTimeout = TimeSpan.FromSeconds(10);
 
     private readonly ILogger _logger;
     private readonly OcrEngine? _engine;
-    private readonly SemaphoreSlim _oneAtATime = new(1, 1);
+    private readonly OcrWorkGate _gate = new(RecognitionTimeout);
     private readonly List<(ulong Hash, int MaxChars, IReadOnlyList<OcrLine> Lines)> _cache = [];
 
-    // Reused by every capture under _oneAtATime, so a large window is not a new large-object
+    // Reused by every capture inside _gate, so a large window is not a new large-object
     // allocation every few seconds. Zeroed once each read is done.
     private byte[] _pixels = [];
 
@@ -51,33 +58,39 @@ public sealed class WindowsScreenTextReader : IScreenTextReader
     /// <summary>False when Windows has no OCR language installed for the user's languages.</summary>
     public bool IsAvailable => _engine is not null;
 
-    public async Task<ScreenCapture?> ReadAsync(
+    public Task<ScreenCapture?> ReadAsync(
+        FocusedField field, VisualContextConfiguration configuration, CancellationToken ct) =>
+        _engine is null
+            ? Task.FromResult<ScreenCapture?>(null)
+            : _gate.RunAsync(() => ReadScreenAsync(field, configuration, ct), ct);
+
+    private async Task<ScreenCapture?> ReadScreenAsync(
         FocusedField field, VisualContextConfiguration configuration, CancellationToken ct)
     {
-        if (_engine is null) return null;
-        await _oneAtATime.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             if (Capture(field, configuration) is not { } image) return null;
             ct.ThrowIfCancellationRequested();
 
-            ulong hash = PixelHash(image.Pixels, image.Width, image.Height);
+            ulong hash = PixelHash(image.Pixels, image.Width, image.Height, image.FieldBounds);
             var lines = Cached(hash, configuration.MaxRecognizedCharacters);
             if (lines is null)
             {
                 lines = await RecognizeAsync(image, configuration.MaxRecognizedCharacters).ConfigureAwait(false);
                 Store(hash, configuration.MaxRecognizedCharacters, lines);
             }
-            return new ScreenCapture(lines, image.FocusBounds, image.WindowTitle);
+            return new ScreenCapture(
+                lines, image.FocusBounds, image.WindowTitle, image.ComposerBottom, image.FieldBounds);
         }
         finally
         {
             Array.Clear(_pixels);
-            _oneAtATime.Release();
         }
     }
 
-    private sealed record CapturedImage(byte[] Pixels, int Width, int Height, OcrBounds? FocusBounds, string WindowTitle);
+    private sealed record CapturedImage(
+        byte[] Pixels, int Width, int Height, OcrBounds? FocusBounds, double ComposerBottom, OcrBounds? FieldBounds,
+        string WindowTitle);
 
     /// <summary>Copies the window holding the field, or the area above the field for the endpoint.</summary>
     private CapturedImage? Capture(FocusedField field, VisualContextConfiguration configuration)
@@ -113,7 +126,31 @@ public sealed class WindowsScreenTextReader : IScreenTextReader
                 (caret.Y - source.Top) / source.Height,
                 fieldRect.Width / source.Width,
                 Math.Max(caret.Height, 1) / source.Height);
-        return new CapturedImage(pixels, width, height, focus, WindowTitle(hwnd));
+        double composerBottom = (fieldRect.Bottom + ComposerChromeHeightDip * DpiScale(hwnd) - source.Top) / source.Height;
+        return new CapturedImage(
+            pixels, width, height, focus, composerBottom, KnownTextBounds(field, caret, source), WindowTitle(hwnd));
+    }
+
+    /// <summary>
+    /// The part of the capture whose text was read from the app. Only a window around the caret is
+    /// read in a long document, so there it is just the caret's line and the rest stays screen text.
+    /// </summary>
+    private static OcrBounds? KnownTextBounds(FocusedField field, ScreenRect caret, RECT source)
+    {
+        var known = field.FieldRect;
+        if (field.PrecedingLength >= PrecedingTextReads.Kept
+            || field.TrailingText.Length >= UiaFocusTracker.MaxCharsAfterCaret - 1)
+        {
+            double top = Math.Max(known.Y, caret.Y);
+            known = known with { Y = top, Height = Math.Min(known.Bottom, caret.Bottom) - top };
+        }
+        return known.IsEmpty
+            ? null
+            : new OcrBounds(
+                (known.X - source.Left) / source.Width,
+                (known.Y - source.Top) / source.Height,
+                known.Width / source.Width,
+                known.Height / source.Height);
     }
 
     private static RECT? WindowBounds(IntPtr hwnd)
@@ -129,7 +166,7 @@ public sealed class WindowsScreenTextReader : IScreenTextReader
 
     private static RECT CropAbove(ScreenRect field, RECT window, IntPtr hwnd, VisualContextConfiguration configuration)
     {
-        double dpiScale = Math.Max(1, MonitorDpi(hwnd)) / 96.0;
+        double dpiScale = DpiScale(hwnd);
         int padding = (int)(CropHorizontalPaddingDip * dpiScale);
         int height = Math.Min((int)(CropContextHeightDip * dpiScale), window.Height);
         int width = field.IsEmpty
@@ -141,6 +178,8 @@ public sealed class WindowsScreenTextReader : IScreenTextReader
         y = Math.Clamp(y, window.Top, Math.Max(window.Top, window.Bottom - height));
         return new RECT { Left = x, Top = y, Right = x + width, Bottom = y + height };
     }
+
+    private static double DpiScale(IntPtr hwnd) => Math.Max(1, MonitorDpi(hwnd)) / 96.0;
 
     /// <summary>
     /// The effective DPI of the monitor the window is on. A window that is not DPI aware reports 96
@@ -275,15 +314,34 @@ public sealed class WindowsScreenTextReader : IScreenTextReader
 
     /// <summary>
     /// FNV-1a over every 17th byte plus the size. A stride coprime with the pixel size touches every
-    /// channel, so a color-only change still moves the hash. Identical pixels skip recognition.
+    /// channel, so a color-only change still moves the hash. Identical pixels skip recognition, and
+    /// pixels inside <paramref name="ignored"/> count as identical, so typing alone skips it too.
     /// </summary>
-    private static ulong PixelHash(byte[] pixels, int width, int height)
+    public static ulong PixelHash(ReadOnlySpan<byte> pixels, int width, int height, OcrBounds? ignored)
     {
         const ulong prime = 0x100000001B3;
         ulong hash = 0xcbf29ce484222325;
-        for (int i = 0; i < pixels.Length; i += 17) hash = (hash ^ pixels[i]) * prime;
+        int next = 0;
+        if (ignored is { } area)
+        {
+            int left = Math.Clamp((int)Math.Floor(area.X * width), 0, width);
+            int right = Math.Clamp((int)Math.Ceiling(area.Right * width), left, width);
+            int top = Math.Clamp((int)Math.Floor(area.Y * height), 0, height);
+            int bottom = Math.Clamp((int)Math.Ceiling(area.Bottom * height), top, height);
+            for (int row = top; row < bottom; row++)
+            {
+                Add(pixels, (row * width + left) * 4);
+                next = Math.Max(next, (row * width + right) * 4);
+            }
+        }
+        Add(pixels, pixels.Length);
         hash = (hash ^ (ulong)width) * prime;
         return (hash ^ (ulong)height) * prime;
+
+        void Add(ReadOnlySpan<byte> bytes, int end)
+        {
+            for (; next < end; next += 17) hash = (hash ^ bytes[next]) * prime;
+        }
     }
 
     private IReadOnlyList<OcrLine>? Cached(ulong hash, int maxChars) =>

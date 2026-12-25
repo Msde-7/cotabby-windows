@@ -57,7 +57,7 @@ public sealed partial class SuggestionCoordinator
                 // An endpoint is billed per request, so it gets no lookahead.
                 if (settings.PredictAheadWhileTyping && !settings.UsesEndpoint) prediction = StartTypingPrediction(field, sequence, ct);
                 if (settings.StreamWhileGenerating) stream = new PartialStream(requestId, field, settings, sequence, stopwatch, ct);
-                text = await GenerateForAsync(requestId, settings, field, prediction, stream, ct).ConfigureAwait(false);
+                text = await GenerateForAsync(requestId, settings, field, prediction, stream, stopwatch, ct).ConfigureAwait(false);
                 // A cancelled request says nothing about how fast the engine is.
                 if (!ct.IsCancellationRequested) UpdateDebounce(settings, (int)stopwatch.ElapsedMilliseconds);
             }
@@ -109,7 +109,7 @@ public sealed partial class SuggestionCoordinator
         if (gaveUp)
         {
             // A replacement the host never showed must not be corrected again from the old
-            // text. The next real key asks again, and a queued accept is released now.
+            // text. The next real key asks again, and the accept key is released now.
             _logger.LogDebug("Request {ReqId} abandoned: the edit never showed in the field.", requestId);
             Post(() =>
             {
@@ -120,7 +120,7 @@ public sealed partial class SuggestionCoordinator
             return null;
         }
         // Whatever is left of the quiet time after a key, once the host has shown it. A key in
-        // the meantime cancels this work, so a fast typist still starts no generation per key.
+        // the meantime cancels this work, so a slow engine does not start a generation per key.
         var quiet = _work.Debounce - _clock.GetElapsedTime(submittedAt);
         if (quiet > TimeSpan.Zero) await Task.Delay(quiet, _clock, ct).ConfigureAwait(false);
         RecordHistory(field);
@@ -213,10 +213,17 @@ public sealed partial class SuggestionCoordinator
     /// <summary>Generates for the field, handing each partial to the lookahead and the stream when there are any.</summary>
     private Task<string> GenerateForAsync(
         string requestId, SuggestionSettings settings, FocusedField field, TypingPrediction? predicting,
-        PartialStream? streaming, CancellationToken ct)
+        PartialStream? streaming, Stopwatch elapsed, CancellationToken ct)
     {
+        bool hasText = false;
         Action<string>? onPartial = predicting is null && streaming is null ? null : partial =>
         {
+            if (!hasText && !settings.UsesEndpoint && !ct.IsCancellationRequested)
+            {
+                hasText = true;
+                _firstTextLatency.Record((int)elapsed.ElapsedMilliseconds);
+                UpdateDebounce(settings, lastLatencyMs: null);
+            }
             if (predicting is not null && !predicting.Receive(partial, final: false))
             {
                 RestartPrediction(predicting, "the model left what was typed");
@@ -261,6 +268,13 @@ public sealed partial class SuggestionCoordinator
                 return false;
             }
             if (!SuggestionRequestFactory.ShouldGenerate(live.PrecedingText, live.TrailingText, settings.SuggestWithinWords)) return false;
+            // The typed keys may have finished a misspelled word, which only a new request looks at.
+            if (_typos?.Advise(live.PrecedingText, settings.SpellingDictionaries, settings.Typos).Decision.Action
+                is not (null or TypoGateAction.Proceed))
+            {
+                RestartPrediction(prediction!, "the typed word looks misspelled");
+                return false;
+            }
             // The request checked its answer against the text after the caret, but not what is
             // left of it once the typed keys are taken off.
             if (TrailingDuplicationFilter.DuplicatesTrailingText(text, live.TrailingText)) return false;
@@ -385,7 +399,7 @@ public sealed partial class SuggestionCoordinator
     /// <summary>Paces the next request by how long the engine just took.</summary>
     private void UpdateDebounce(SuggestionSettings settings, int? lastLatencyMs) =>
         _work.Debounce = TimeSpan.FromMilliseconds(
-            DebouncePolicy.Milliseconds(lastLatencyMs, settings.DebounceMs, settings.UsesEndpoint));
+            DebouncePolicy.Milliseconds(lastLatencyMs, settings.DebounceMs, settings.UsesEndpoint, _firstTextLatency.Typical));
 
     /// <summary>
     /// Runs the typo gate on the word just committed. Returns true when the gate
@@ -441,7 +455,7 @@ public sealed partial class SuggestionCoordinator
             if (waited >= HostPublishCeilingMs) return (field, wait.RequiresTextChange && wait.Baseline is not null);
             await Task.Delay(TimeSpan.FromMilliseconds(interval), _clock, ct).ConfigureAwait(false);
             waited += interval;
-            interval = HostPublishPollMs;
+            interval = waited < HostPublishFastPhaseMs ? HostPublishFastPollMs : HostPublishPollMs;
         }
     }
 

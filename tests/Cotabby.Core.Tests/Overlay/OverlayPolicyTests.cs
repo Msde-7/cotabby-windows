@@ -69,7 +69,7 @@ public sealed class TextDirectionDetectorTests
 public sealed class GhostWrapBandPolicyTests
 {
     private static (double Left, double Right) Band(ScreenRect caret, ScreenRect field, double? lineLeft) =>
-        GhostWrapBandPolicy.Band(new(caret, field, lineLeft, 0, 1512));
+        GhostWrapBandPolicy.Band(new(caret, field, lineLeft, 0, 1512, 982));
 
     [Fact]
     public void TheBandUsesTheFieldAndTheMeasuredPaddingOnBothSides()
@@ -132,8 +132,49 @@ public sealed class GhostWrapBandPolicyTests
     [Fact]
     public void InsetsScaleWithTheMonitor()
     {
-        var (left, right) = GhostWrapBandPolicy.Band(new(new(300, 300, 1, 18), new(100, 200, 500, 100), null, 0, 1512, Scale: 2));
+        var (left, right) = GhostWrapBandPolicy.Band(new(new(300, 300, 1, 18), new(100, 200, 500, 100), null, 0, 1512, 982, Scale: 2));
         Assert.Equal(108, left, 3);
         Assert.Equal(592, right, 3);
     }
+
+    // The field ends at 300 and the work area, less its margin, at 974.
+    private static readonly ScreenRect Field = new(100, 200, 500, 100);
+
+    private static int Rows(ScreenRect caret, ScreenRect field, double scale = 1) =>
+        GhostWrapBandPolicy.RowsThatFit(new(caret, field, null, 0, 1512, 982, scale), 20);
+
+    [Theory]
+    [InlineData(200, 5)]
+    [InlineData(259, 2)]
+    [InlineData(260, 2)]
+    [InlineData(261, 1)]
+    [InlineData(280, 1)]
+    // A caret reaching past the field's edge is still on the host's own line.
+    [InlineData(285, 1)]
+    public void RowsStopAtTheBottomOfTheFieldHoldingTheCaret(double caretY, int rows) =>
+        Assert.Equal(rows, Rows(new(300, caretY, 1, 20), Field));
+
+    [Theory]
+    [InlineData(300, 400)]
+    // Level with the field but beside it.
+    [InlineData(700, 280)]
+    public void AFieldThatDoesNotHoldTheCaretLeavesRowsToTheWorkArea(double caretX, double caretY) =>
+        Assert.Equal(1 + (int)((974 - caretY - 20) / 20), Rows(new(caretX, caretY, 1, 20), Field));
+
+    [Fact]
+    public void ACaretOnTheFieldsRightEdgeIsStillInIt() =>
+        Assert.Equal(1, Rows(new(601, 280, 1, 20), Field));
+
+    [Fact]
+    public void WithoutAFieldRowsStopAtTheWorkArea()
+    {
+        Assert.Equal(2, Rows(new(300, 934, 1, 20), ScreenRect.Empty));
+        Assert.Equal(1, Rows(new(300, 935, 1, 20), ScreenRect.Empty));
+        // The margin scales with the monitor.
+        Assert.Equal(1, Rows(new(300, 934, 1, 20), ScreenRect.Empty, scale: 2));
+    }
+
+    [Fact]
+    public void AFieldRunningOffTheScreenStopsAtTheWorkArea() =>
+        Assert.Equal(1, Rows(new(300, 940, 1, 20), new(100, 200, 500, 2000)));
 }

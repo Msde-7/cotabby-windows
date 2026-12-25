@@ -46,6 +46,10 @@ public sealed class UiaFocusTracker : IFocusTracker
     private long _styleReadAt;
     private HostFont _style;
 
+    private readonly SecureFieldMemory _secureMemory = new();
+    private string? _climbedFieldId;
+    private bool _climbedToPage;
+
     public UiaFocusTracker(ILogger<UiaFocusTracker> logger) => _logger = logger;
 
     public FocusedField? Current => _current.Current;
@@ -339,6 +343,7 @@ public sealed class UiaFocusTracker : IFocusTracker
         string helpText = info.HelpText ?? string.Empty;
         bool isSecure = info.IsPassword
             || SecureFieldDetector.IsSecure(label, helpText, info.LocalizedControlType);
+        lock (_readGate) isSecure = _secureMemory.Judge(fieldId, isSecure);
 
         var textPattern = TryGetPattern(element, TextPattern.Pattern, cached, out var rawText)
             ? rawText as TextPattern
@@ -359,7 +364,7 @@ public sealed class UiaFocusTracker : IFocusTracker
         var sample = styleCaret is null ? default : ReadLineSample(styleCaret, caretRect, fieldRect);
         var font = styleCaret is null ? default : ReadHostFont(fieldId, styleCaret, sample.Range);
 
-        return SmartComposePolicy.Apply(new FocusedField
+        var field = SmartComposePolicy.Apply(new FocusedField
         {
             ProcessId = pid,
             ProcessName = names.Process,
@@ -387,7 +392,51 @@ public sealed class UiaFocusTracker : IFocusTracker
             CaretLineRect = sample.LineRect,
             SampleText = sample.Text,
             SampleWidthPx = sample.WidthPx,
-        });
+        }.WithKnownTitle(_current.Current));
+        return SearchFieldDetector.IsSearchField(field, info.LocalizedControlType, () => IsInWebPage(element, fieldId))
+            ? field with { IsSearchField = true }
+            : field;
+    }
+
+    /// <summary>Web apps nest inputs a few dozen levels deep.</summary>
+    private const int MaxClimbLevels = 128;
+
+    /// <summary>
+    /// Whether the field sits inside a web page, which Chromium and Firefox root at a document
+    /// element. A browser's own toolbar has none above it. The climb costs a round trip a level, so
+    /// a field's answer is kept.
+    /// </summary>
+    private bool IsInWebPage(AutomationElement element, string fieldId)
+    {
+        lock (_readGate)
+        {
+            if (_climbedFieldId == fieldId) return _climbedToPage;
+        }
+
+        bool inPage = false;
+        try
+        {
+            var request = new CacheRequest();
+            request.Add(AutomationElement.ControlTypeProperty);
+            var parent = TreeWalker.ControlViewWalker.GetParent(element, request);
+            for (int level = 0; parent is not null && !inPage && level < MaxClimbLevels; level++)
+            {
+                inPage = parent.Cached.ControlType == ControlType.Document;
+                parent = inPage ? parent : TreeWalker.ControlViewWalker.GetParent(parent, request);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Climbing from the field to its page failed.");
+            return false;
+        }
+
+        lock (_readGate)
+        {
+            _climbedFieldId = fieldId;
+            _climbedToPage = inPage;
+        }
+        return inPage;
     }
 
     /// <summary>
@@ -404,7 +453,8 @@ public sealed class UiaFocusTracker : IFocusTracker
         return FieldShape.HoldsSeveralLines(singleLine, text);
     }
 
-    private const int MaxCharsAfterCaret = 512;
+    /// <summary>Text read after the caret. More than this is cut off.</summary>
+    internal const int MaxCharsAfterCaret = 512;
 
     /// <summary>
     /// Paragraphs a bounded read of a long document reaches back from the caret. Even short lines

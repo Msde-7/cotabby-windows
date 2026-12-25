@@ -22,8 +22,10 @@ namespace Cotabby.Core.Suggestions;
 public sealed partial class SuggestionCoordinator : IAsyncDisposable
 {
     // The hook fires before the host processes the key, so the field is polled
-    // until the typed text shows up.
-    private const int HostPublishFirstPollMs = 10;
+    // until the typed text shows up. Most apps show it within 40 ms, so the first polls are dense.
+    private const int HostPublishFirstPollMs = 6;
+    private const int HostPublishFastPollMs = 8;
+    private const int HostPublishFastPhaseMs = 60;
     private const int HostPublishPollMs = 30;
     private const int HostPublishCeilingMs = 400;
     private const int PostInsertSettleMs = 60;
@@ -103,6 +105,7 @@ public sealed partial class SuggestionCoordinator : IAsyncDisposable
     private int _pendingInsertChars;
     private readonly DoubleTapAcceptanceState _doubleTap = new();
     private readonly TypingCadence _cadence = new();
+    private readonly FirstTextLatency _firstTextLatency = new();
     private volatile string _focusIdentity = "";
 
     /// <summary>When the read that set <see cref="_focusIdentity"/> was taken, as a timestamp of the clock.</summary>
@@ -119,7 +122,6 @@ public sealed partial class SuggestionCoordinator : IAsyncDisposable
 
     private sealed record ClosedField(string Identity, long ReadAt);
     private AcceptedTail? _lastAcceptedTail;
-    private bool _queuedAccept;
 
     /// <summary>Text an automatic fix was last applied to. It stops a fix the host ignored from repeating.</summary>
     private volatile string? _lastAutoFixedText;
@@ -142,12 +144,31 @@ public sealed partial class SuggestionCoordinator : IAsyncDisposable
     private string? _screenReadIdentity;
     private long _screenRegeneratedAt = -1;
 
+    /// <summary>
+    /// How long after an accept changed screen text may not replace the suggestion. It covers the gap
+    /// between presses of someone accepting word by word.
+    /// </summary>
+    private static readonly TimeSpan PostAcceptScreenHold = TimeSpan.FromMilliseconds(500);
+
+    /// <summary>When a suggestion was last accepted from, as a timestamp of the clock. UI context only.</summary>
+    private long? _acceptedAt;
+
+    /// <summary>Identifies the screen change waiting out <see cref="PostAcceptScreenHold"/>, or null. UI context only.</summary>
+    private object? _deferredScreenChange;
+
     /// <summary>When the last key went down, as a timestamp of the clock. Written on the hook thread.</summary>
     private long _lastKeyAt;
     private int _focusedPid;
 
+    /// <summary>The request whose suggestion the last accept key took. Hook thread only.</summary>
+    private string? _acceptKeyRequestId;
+
     /// <summary>What the hook thread may accept right now.</summary>
-    private sealed record Offer(KeyBinding AcceptWord, KeyBinding AcceptAll);
+    /// <param name="ShownThrough">
+    /// How far into the request's text the user has been shown, counted from its start so that
+    /// characters typed or accepted since do not shift it.
+    /// </param>
+    private sealed record Offer(KeyBinding AcceptWord, KeyBinding AcceptAll, string RequestId, int ShownThrough);
 
     private sealed record AcceptKeyOwnership(KeyBinding AcceptWord, long ExpiresAt);
 
@@ -248,6 +269,7 @@ public sealed partial class SuggestionCoordinator : IAsyncDisposable
         set
         {
             _settings = value;
+            _firstTextLatency.Clear();
             UpdateDebounce(value, lastLatencyMs: null);
             Post(() =>
             {
@@ -311,7 +333,7 @@ public sealed partial class SuggestionCoordinator : IAsyncDisposable
 
     /// <summary>Dismissals hold within one field, so the same words stay offered in another. The memory lives in this process only.</summary>
     private static ulong DismissalScope(FocusedField field) =>
-        (uint)HashCode.Combine(field.ProcessId, field.FieldId, field.HelpText, ScreenContextSource.TitleKey(field.WindowTitle));
+        (uint)HashCode.Combine(field.ProcessId, field.FieldId, field.HelpText, ScreenContextSource.IdentifyingTitle(field));
 
     /// <summary>Hands a fresh read of the field to the history recorder, which applies the same rules as suggestions.</summary>
     private void RecordHistory(FocusedField? field)

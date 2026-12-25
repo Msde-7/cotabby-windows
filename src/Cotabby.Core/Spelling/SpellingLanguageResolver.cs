@@ -25,6 +25,9 @@ public sealed class SpellingLanguageResolver(Func<SpellingDictionaryLanguage, st
     // space) and the punctuation that commits a word.
     private static readonly char[] CommittingDelimiters = [' ', '\u00A0', ',', ';', ':', '!', '?'];
 
+    private const string MacedonianOnlyLetters = "ѓќѕјљњџ";
+    private const string RussianOnlyLetters = "ыэёщъй";
+
     private readonly LanguageVocabularyScorer _scorer = new(resourceLoader ?? SpellingDictionaryResources.Loader());
 
     /// <summary>
@@ -37,7 +40,29 @@ public sealed class SpellingLanguageResolver(Func<SpellingDictionaryLanguage, st
         if (enabledLanguages.Count <= 1) return enabledLanguages.Count == 0 ? null : enabledLanguages[0];
 
         var sample = ContextSample(precedingText, currentWord);
-        return sample.Length == 0 ? null : ConfidentLanguage(_scorer.Score(sample, enabledLanguages));
+        if (sample.Length == 0) return null;
+        return CyrillicLanguageByLetters(sample, enabledLanguages)
+            ?? ConfidentLanguage(_scorer.Score(sample, enabledLanguages));
+    }
+
+    /// <summary>
+    /// Tells Macedonian and Russian apart by the letters only one of them has. The letter nearest
+    /// the caret decides, because the sample can hold a sentence of each and the word being typed
+    /// belongs with the text around it.
+    /// </summary>
+    private static SpellingDictionaryLanguage? CyrillicLanguageByLetters(
+        string sample, IReadOnlyList<SpellingDictionaryLanguage> enabledLanguages)
+    {
+        if (!enabledLanguages.Contains(SpellingDictionaryLanguage.Macedonian)) return null;
+
+        bool russianEnabled = enabledLanguages.Contains(SpellingDictionaryLanguage.Russian);
+        var letters = FrequencyDictionaryFormat.Canonical(sample);
+        for (int index = letters.Length - 1; index >= 0; index--)
+        {
+            if (MacedonianOnlyLetters.Contains(letters[index])) return SpellingDictionaryLanguage.Macedonian;
+            if (russianEnabled && RussianOnlyLetters.Contains(letters[index])) return SpellingDictionaryLanguage.Russian;
+        }
+        return null;
     }
 
     /// <summary>The pure selection rule. The best score wins only when it reaches the confidence threshold.</summary>
@@ -104,7 +129,8 @@ internal sealed class LanguageVocabularyScorer(Func<SpellingDictionaryLanguage, 
             double total = 0;
             for (int index = 0; index < writers.Length; index++)
             {
-                shares[index] = writers[index].Vocabulary.GetValueOrDefault(word);
+                shares[index] = writers[index].Vocabulary.GetValueOrDefault(
+                    word.ToLower(writers[index].Language.CaseCulture()));
                 total += shares[index];
             }
             if (total == 0 && writers.Length != 1) continue;
@@ -125,6 +151,7 @@ internal sealed class LanguageVocabularyScorer(Func<SpellingDictionaryLanguage, 
             var entries = FrequencyDictionaryFormat.Entries(resourceLoader(language) ?? "")
                 .Where(entry => entry.Count > 0)
                 .Take(VocabularySize)
+                .Select(entry => (Word: entry.Word.ToLower(language.CaseCulture()), entry.Count))
                 .DistinctBy(entry => entry.Word)
                 .ToArray();
             double total = entries.Sum(entry => (double)entry.Count);
@@ -139,7 +166,7 @@ internal sealed class LanguageVocabularyScorer(Func<SpellingDictionaryLanguage, 
 
     private static Script ScriptOf(SpellingDictionaryLanguage language) => language switch
     {
-        SpellingDictionaryLanguage.Russian => Script.Cyrillic,
+        SpellingDictionaryLanguage.Russian or SpellingDictionaryLanguage.Macedonian => Script.Cyrillic,
         SpellingDictionaryLanguage.Hebrew => Script.Hebrew,
         _ => Script.Latin,
     };

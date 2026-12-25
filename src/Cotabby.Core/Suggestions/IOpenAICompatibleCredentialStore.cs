@@ -9,4 +9,9 @@ public interface IOpenAICompatibleCredentialStore
     void SaveApiKey(string? apiKey);
 
     void DeleteApiKey();
+
+    /// <summary>The record of which server the user approved, or null when none was ever written.</summary>
+    string? ReadApprovedServer();
+
+    void SaveApprovedServer(string record);
 }

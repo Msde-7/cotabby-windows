@@ -22,6 +22,9 @@ public sealed record SuggestionSession
     /// </summary>
     public int? FirstOfferLength { get; init; }
 
+    /// <summary>How many characters of the original prediction were typed or accepted.</summary>
+    public int Consumed { get; init; }
+
     /// <summary>False offers one acceptance chunk at a time from the prediction.</summary>
     public bool ShowFollowingWords { get; init; } = true;
 
@@ -55,6 +58,7 @@ public sealed record SuggestionSession
         return this with
         {
             PredictedText = PredictedText[count..],
+            Consumed = Consumed + count,
             FirstOfferLength = FirstOfferLength is { } limit && limit > count ? limit - count : null,
         };
     }

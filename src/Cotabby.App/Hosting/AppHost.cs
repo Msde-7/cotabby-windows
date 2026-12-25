@@ -85,6 +85,7 @@ public sealed class AppHost : IAsyncDisposable
     public EmojiPickerController EmojiPicker { get; }
     public OpenAICompatibleApiClient EndpointClient { get; }
     public IOpenAICompatibleCredentialStore EndpointCredentials { get; }
+    public OpenAICompatibleServerApproval EndpointApproval { get; }
     public TypingHistoryStore TypingHistory { get; }
     public RequestLog RequestLog { get; } = new(System.IO.Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Cotabby", "request-log.json"));
@@ -164,6 +165,7 @@ public sealed class AppHost : IAsyncDisposable
         Downloader = new ModelDownloader(_http, loggers.CreateLogger<ModelDownloader>());
         EndpointClient = new OpenAICompatibleApiClient();
         EndpointCredentials = new DpapiOpenAICompatibleCredentialStore();
+        EndpointApproval = new OpenAICompatibleServerApproval(EndpointCredentials);
 
         _spelling = new SymSpellCorrector(logger: loggers.CreateLogger<SymSpellCorrector>());
         _logger = loggers.CreateLogger("Cotabby.App");
@@ -171,13 +173,17 @@ public sealed class AppHost : IAsyncDisposable
         {
             _logger.LogWarning("{Path} could not be read. Running on the defaults without saving over it.", SettingsStore.Path);
         }
+        else
+        {
+            RestoreEndpointApproval();
+        }
         _hook = new KeyboardHook(loggers.CreateLogger<KeyboardHook>());
         var focus = _focus = new SwitchableFocusTracker(new UiaFocusTracker(loggers.CreateLogger<UiaFocusTracker>()));
         var clipboard = new ClipboardTextReader();
         var inserter = new SendInputTextInserter(loggers.CreateLogger<SendInputTextInserter>(), clipboard, focus);
 
         _endpoint = new OpenAICompatibleSuggestionEngine(
-            EndpointClient, EndpointCredentials, Settings.EndpointSettings,
+            EndpointClient, EndpointCredentials, EndpointApproval, Settings.EndpointSettings,
             loggers.CreateLogger<OpenAICompatibleSuggestionEngine>());
         var llama = new LlamaSuggestionEngine(Runtime, loggers.CreateLogger<LlamaSuggestionEngine>());
         _router = new SuggestionEngineRouter(llama, _endpoint)
@@ -188,7 +194,7 @@ public sealed class AppHost : IAsyncDisposable
         // runs, and the live engine is read per request so the endpoint never gets one.
         TypingHistory = new TypingHistoryStore(
             DpapiTypingHistoryKeyStore.StandardVault(), Settings.TypingHistoryPreferences,
-            logger: loggers.CreateLogger<TypingHistoryStore>());
+            logger: loggers.CreateLogger<TypingHistoryStore>(), deleteDiagnosticLogs: _fileLog.DeleteLogs);
         var historyAwareEngine = new TypingHistoryPhraseEngine(
             _router, TypingHistory, () => _router.UseEndpoint, () => Settings.TypingHistoryEnabled);
 
@@ -278,13 +284,34 @@ public sealed class AppHost : IAsyncDisposable
         if (Settings.Pause?.StatusText(DateTimeOffset.Now) is { } paused) return (false, paused);
         if (Settings.Engine == EngineKind.Endpoint)
         {
-            return Settings.EndpointModel.Length > 0
-                ? (true, $"Ready · {Settings.EndpointModel}")
-                : (false, "No endpoint model selected");
+            return _endpoint.Problem?.Error switch
+            {
+                null => (true, $"Ready · {Settings.EndpointModel}"),
+                OpenAICompatibleEndpointError.EmptyModelName => (false, "No endpoint model selected"),
+                OpenAICompatibleEndpointError.UnapprovedServer =>
+                    (false, "Endpoint server not confirmed. Press Connect in Settings."),
+                _ => (false, "Endpoint address can't be used"),
+            };
         }
         return Runtime is { IsReady: true, ActiveModel: { } model }
             ? (true, $"Ready · {model.DisplayName}")
             : (false, "No model loaded");
+    }
+
+    /// <summary>
+    /// Not called when defaults stand in for a settings file that could not be read. They would
+    /// record that no endpoint was in use, and the user's own server would never be adopted.
+    /// </summary>
+    private void RestoreEndpointApproval()
+    {
+        try
+        {
+            EndpointApproval.Restore(Settings.EndpointSettings, endpointInUse: Settings.Engine == EngineKind.Endpoint);
+        }
+        catch (Exception ex)
+        {
+            LogError(ex, "Restoring the approved endpoint server failed.");
+        }
     }
 
     private void RecordRequest(int latencyMs)
@@ -304,6 +331,7 @@ public sealed class AppHost : IAsyncDisposable
     /// Restores every preference to its default. Like upstream, app state that is not a preference
     /// stays: the chosen model, onboarding, the accepted-word count, Open at Login and the typing
     /// history switches with their excluded apps. Emoji and typing history live in their own files.
+    /// The endpoint server has to be confirmed with Connect again.
     /// </summary>
     public void ResetSettings()
     {
@@ -318,6 +346,14 @@ public sealed class AppHost : IAsyncDisposable
             TypingHistoryRecording = kept.TypingHistoryRecording,
             TypingHistoryExcludedApps = [.. kept.TypingHistoryExcludedApps],
         };
+        try
+        {
+            EndpointApproval.Withdraw();
+        }
+        catch (Exception ex)
+        {
+            LogError(ex, "Withdrawing the approved endpoint server failed.");
+        }
         PersistSettings();
     }
 

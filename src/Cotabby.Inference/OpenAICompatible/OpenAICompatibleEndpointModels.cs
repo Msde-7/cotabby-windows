@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Net;
 
 namespace Cotabby.Inference.OpenAICompatible;
 
@@ -100,6 +101,11 @@ public sealed record OpenAICompatibleEndpointConfiguration
         HostScope = scope;
     }
 
+    /// <summary>Scheme, host and port, the same for every spelling of one server's address.</summary>
+    public string Server => ServerOf(BaseUrl);
+
+    public static string ServerOf(Uri url) => $"{url.Scheme}://{url.Host}:{url.Port}";
+
     public Uri ApiUrl(string path) => new($"{BaseUrl.AbsoluteUri}/{path}");
 
     /// <summary>
@@ -114,6 +120,9 @@ public sealed record OpenAICompatibleEndpointConfiguration
     public string? PrivacyWarning => HostScope switch
     {
         OpenAICompatibleHostScope.Loopback => null,
+        OpenAICompatibleHostScope.LocalNetwork when BaseUrl.Scheme == "http" =>
+            "Cotabby will send typed text, any enabled context, and your API key, if you entered one, "
+            + "to this server on your local network without encryption.",
         OpenAICompatibleHostScope.LocalNetwork =>
             "Cotabby will send typed text and any enabled context to this server on your local network.",
         _ => "This server is outside your PC. Typed text and any enabled context will leave your device.",
@@ -122,9 +131,19 @@ public sealed record OpenAICompatibleEndpointConfiguration
     public static OpenAICompatibleHostScope HostScopeFor(string rawHost)
     {
         var host = rawHost.ToLowerInvariant().Trim('[', ']');
-        if (host == "localhost" || host.EndsWith(".localhost", StringComparison.Ordinal) || host == "::1")
+        if (host == "localhost" || host.EndsWith(".localhost", StringComparison.Ordinal))
         {
             return OpenAICompatibleHostScope.Loopback;
+        }
+
+        // Parsed, because "fd::1" is a public address and "fdic.gov" a public name, though both
+        // start like a private one.
+        if (host.Contains(':') && IPAddress.TryParse(host, out var ipv6))
+        {
+            if (IPAddress.IsLoopback(ipv6)) return OpenAICompatibleHostScope.Loopback;
+            return ipv6.IsIPv6UniqueLocal || ipv6.IsIPv6LinkLocal
+                ? OpenAICompatibleHostScope.LocalNetwork
+                : OpenAICompatibleHostScope.PublicInternet;
         }
 
         if (Ipv4Octets(host) is { } octets)
@@ -139,13 +158,7 @@ public sealed record OpenAICompatibleEndpointConfiguration
         }
 
         // A single-label DNS name is not proof of LAN scope because DNS may resolve it publicly.
-        // The private IPv6 prefixes only mean something on an address, which always has a colon.
-        // Without that check a public name such as fdic.gov would pass as local.
-        bool privateIpv6 = host.Contains(':')
-            && (host.StartsWith("fc", StringComparison.Ordinal)
-                || host.StartsWith("fd", StringComparison.Ordinal)
-                || (host.StartsWith("fe", StringComparison.Ordinal) && host.Length > 2 && "89ab".Contains(host[2])));
-        return host.EndsWith(".local", StringComparison.Ordinal) || privateIpv6
+        return host.EndsWith(".local", StringComparison.Ordinal)
             ? OpenAICompatibleHostScope.LocalNetwork
             : OpenAICompatibleHostScope.PublicInternet;
     }
@@ -172,20 +185,23 @@ public enum OpenAICompatibleEndpointError
     InvalidBaseUrl,
     InsecurePublicHttp,
     EmptyModelName,
+    UnapprovedServer,
 }
 
 /// <summary>A configuration problem the user can fix in Settings. The message is user-facing.</summary>
-public sealed class OpenAICompatibleEndpointException(OpenAICompatibleEndpointError error)
-    : Exception(Describe(error))
+public sealed class OpenAICompatibleEndpointException(OpenAICompatibleEndpointError error, Uri? baseUrl = null)
+    : Exception(Describe(error, baseUrl))
 {
     public OpenAICompatibleEndpointError Error { get; } = error;
 
-    private static string Describe(OpenAICompatibleEndpointError error) => error switch
+    private static string Describe(OpenAICompatibleEndpointError error, Uri? baseUrl) => error switch
     {
         OpenAICompatibleEndpointError.InvalidBaseUrl =>
             "Enter an HTTP or HTTPS base URL without credentials, a query, or a fragment.",
         OpenAICompatibleEndpointError.InsecurePublicHttp =>
             "Public endpoints must use HTTPS. HTTP is limited to this PC or the local network.",
+        OpenAICompatibleEndpointError.UnapprovedServer =>
+            $"Press Connect to confirm {baseUrl} before Cotabby sends it any text.",
         _ => "Choose or enter a model before generating suggestions.",
     };
 }

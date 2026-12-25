@@ -17,6 +17,12 @@ public sealed record CotabbyModel
 
     public bool IsCustom => DownloadUrl.Length == 0;
 
+    /// <summary>
+    /// SHA-256 of the file in hex. A download without one is refused, since nothing could tell the
+    /// right file from a tampered one. A model the user supplied has none.
+    /// </summary>
+    public string? Sha256 { get; init; }
+
     /// <summary>Size of the served file, shown before a download starts.</summary>
     public required long ApproxSizeBytes { get; init; }
 
@@ -39,47 +45,57 @@ public sealed record CotabbyModel
 /// </summary>
 public static class ModelCatalog
 {
-    private static string HfUrl(string repo, string file) =>
-        $"https://huggingface.co/{repo}/resolve/main/{file}?download=true";
+    /// <summary>A file at a fixed commit, so a later push to the repository never changes what is downloaded.</summary>
+    private static string HfUrl(string repo, string commit, string file) =>
+        $"https://huggingface.co/{repo}/resolve/{commit}/{file}?download=true";
 
     public static IReadOnlyList<CotabbyModel> All { get; } =
     [
         // The base checkpoints upstream Cotabby ships. A base model continues text where an
         // instruct model answers it, and the prompt pipeline depends on that. ApproxSizeBytes
-        // are the exact Content-Length values of the files.
+        // are the exact Content-Length values of the files. Moving a model to another commit means
+        // updating its size and SHA-256 with it.
         new CotabbyModel
         {
             Id = "tabby-2-mini",
-            DisplayName = "Cotabby Mini",
+            DisplayName = "tabby-2-mini",
             Subtitle = "A solid everyday balance · 1.3 GB",
-            DownloadUrl = HfUrl("mradermacher/Qwen3.5-2B-Base-i1-GGUF", "Qwen3.5-2B-Base.i1-Q4_K_M.gguf"),
+            DownloadUrl = HfUrl(
+                "mradermacher/Qwen3.5-2B-Base-i1-GGUF", "209c5e51cc8ceee9b70facbcf36c57d7968ba543", "Qwen3.5-2B-Base.i1-Q4_K_M.gguf"),
+            Sha256 = "e3daa3f6e5ed8de264fc6e4128713ae1eb0c2649ad69b83f97bfc6a6ddca3da8",
             ApproxSizeBytes = 1_274_397_056,
             ContextLength = 4096,
         },
         new CotabbyModel
         {
             Id = "tabby-2-nano",
-            DisplayName = "Cotabby Nano",
+            DisplayName = "tabby-2-nano",
             Subtitle = "Fastest, for older or low-memory PCs · 0.6 GB",
-            DownloadUrl = HfUrl("mradermacher/Qwen3.5-0.8B-Base-i1-GGUF", "Qwen3.5-0.8B-Base.i1-Q6_K.gguf"),
+            DownloadUrl = HfUrl(
+                "mradermacher/Qwen3.5-0.8B-Base-i1-GGUF", "0adcee13f1a32c38fdbdb93e21d57e76b5640836", "Qwen3.5-0.8B-Base.i1-Q6_K.gguf"),
+            Sha256 = "febd85051361ccb34d0925744c819f9ae0724117e8f946a2852dd0edfa90a5a1",
             ApproxSizeBytes = 629_744_512,
             ContextLength = 4096,
         },
         new CotabbyModel
         {
             Id = "tabby-2-base",
-            DisplayName = "Cotabby Base",
+            DisplayName = "tabby-2-base",
             Subtitle = "Higher-quality suggestions · 3.9 GB",
-            DownloadUrl = HfUrl("mradermacher/gemma-4-E2B-i1-GGUF", "gemma-4-E2B.i1-Q6_K.gguf"),
+            DownloadUrl = HfUrl(
+                "mradermacher/gemma-4-E2B-i1-GGUF", "a9bf638e53783fc93778f357cc5c672eab5393b1", "gemma-4-E2B.i1-Q6_K.gguf"),
+            Sha256 = "20f49b221691c71d955e1d5a840b6e26329db4a5e1626f702fa4226e80a9c629",
             ApproxSizeBytes = 3_845_328_608,
             ContextLength = 4096,
         },
         new CotabbyModel
         {
             Id = "tabby-2-pro",
-            DisplayName = "Cotabby Pro",
+            DisplayName = "tabby-2-pro",
             Subtitle = "Best quality, needs 16 GB of memory · 5.3 GB",
-            DownloadUrl = HfUrl("mradermacher/gemma-4-E4B-i1-GGUF", "gemma-4-E4B.i1-Q4_K_M.gguf"),
+            DownloadUrl = HfUrl(
+                "mradermacher/gemma-4-E4B-i1-GGUF", "8d1efb45cd65f46a70ac918584e2f0244117465f", "gemma-4-E4B.i1-Q4_K_M.gguf"),
+            Sha256 = "687f4cce47eac6ccfc595fd9517215fb964e5e5be17d4774b25b8add401d6d3c",
             ApproxSizeBytes = 5_335_274_240,
             ContextLength = 4096,
         },

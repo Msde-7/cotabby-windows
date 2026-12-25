@@ -43,10 +43,12 @@ public sealed class TypingHistoryPhraseEngineTests
         Assert.Empty(inner.Requests);
     }
 
-    [Fact]
-    public async Task NoPhraseFallsThroughToTheModel()
+    [Theory]
+    [InlineData(null)]
+    [InlineData(" see the\u202E report")]
+    public async Task NoUsablePhraseFallsThroughToTheModel(string? phrase)
     {
-        var (engine, inner, _) = Make(null);
+        var (engine, inner, _) = Make(phrase);
 
         Assert.Equal(" model", await engine.GenerateAsync(Request, CancellationToken.None));
         Assert.Single(inner.Requests);
@@ -77,16 +79,17 @@ public sealed class TypingHistoryPromptTests
     }
 
     [Fact]
-    public void HistorySitsAfterTheNotesAndBeforeTheClipboard()
+    public void HistorySitsAfterTheClipboardAndTheScreen()
     {
         string prompt = BaseCompletionPromptRenderer.Prompt(
             "The POC is", extendedContext: "Imperum is my company.", clipboardContext: "Sentinel connector list",
-            historyExamples: ["The Imperum POC starts Monday."]);
+            screenContext: "Kickoff agenda", historyExamples: ["The Imperum POC starts Monday."]);
 
         int notes = prompt.IndexOf("Notes the writer", StringComparison.Ordinal);
-        int history = prompt.IndexOf("Earlier writing", StringComparison.Ordinal);
         int clipboard = prompt.IndexOf("On the clipboard", StringComparison.Ordinal);
-        Assert.True(notes < history && history < clipboard, prompt);
+        int screen = prompt.IndexOf("Nearby on screen", StringComparison.Ordinal);
+        int history = prompt.IndexOf("Earlier writing", StringComparison.Ordinal);
+        Assert.True(notes < clipboard && clipboard < screen && screen < history, prompt);
     }
 
     [Fact]

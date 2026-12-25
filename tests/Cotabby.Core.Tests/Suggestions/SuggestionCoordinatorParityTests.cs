@@ -57,6 +57,28 @@ public sealed class SuggestionCoordinatorParityTests : CoordinatorHarness
     }
 
     [Fact]
+    public async Task Streaming_AcceptAllTakesOnlyWhatShowedAtThePress()
+    {
+        Coordinator.Settings = SuggestionSettings.Default with { StreamWhileGenerating = true, PredictAheadWhileTyping = false };
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Engine.Hold = hold;
+        Engine.Completion = r => r.Prefix == "hello" ? " world again" : "";
+        Type("hello");
+        await Eventually(() => Overlay.Text.TrimEnd() == " world", "the partial shows");
+        string shown = Overlay.Text;
+
+        // The final answer reaches the UI context after the press was made but before it is handled.
+        var ui = PauseUi();
+        hold.SetResult();
+        await RequestsFinished();
+        Hook.Press(Backtick);
+        ui.SetResult();
+
+        await Eventually(() => Focus.Insertions.SequenceEqual([shown]), "only the partial is inserted");
+        await Shown(" world again"[shown.Length..]);
+    }
+
+    [Fact]
     public async Task Streaming_Off_ShowsNothingUntilTheAnswerIsComplete()
     {
         Coordinator.Settings = SuggestionSettings.Default with { PredictAheadWhileTyping = false };

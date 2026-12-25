@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
@@ -25,6 +26,22 @@ public sealed class OpenAICompatibleClientException : Exception
 
     public static OpenAICompatibleClientException StreamError(string message) =>
         new($"The endpoint reported an error: {message}");
+
+    public static OpenAICompatibleClientException RedirectRefused(int statusCode) =>
+        new($"The endpoint redirected to a different server (HTTP {statusCode}). Cotabby does not follow "
+            + "redirects to other servers; enter the final address as the Server URL.");
+
+    public static OpenAICompatibleClientException LineTooLong() =>
+        new("The endpoint sent a stream line that is too long.");
+
+    public static OpenAICompatibleClientException ResponseTooLarge() =>
+        new("The endpoint sent more data than a suggestion needs.");
+
+    public static OpenAICompatibleClientException TooMuchText() =>
+        new("The endpoint kept generating past the requested length.");
+
+    public static OpenAICompatibleClientException TookTooLong() =>
+        new("The endpoint took too long to finish the suggestion.");
 }
 
 /// <summary>Stateless HTTP boundary for OpenAI-compatible servers.</summary>
@@ -35,12 +52,22 @@ public sealed class OpenAICompatibleApiClient : IDisposable
     /// <summary>Longest silence tolerated from a generation or preload request.</summary>
     public static readonly TimeSpan GenerationTimeout = TimeSpan.FromSeconds(120);
 
-    private readonly HttpClient _http;
+    /// <summary>Partial results come at most this often. Every one is normalized from its start.</summary>
+    private static readonly TimeSpan DefaultPartialInterval = TimeSpan.FromSeconds(1.0 / 30);
 
-    public OpenAICompatibleApiClient(HttpMessageHandler? handler = null)
+    private readonly HttpClient _http;
+    private readonly TimeSpan _partialInterval;
+
+    /// <param name="partialInterval">Least time between two partial results. The first is never held back.</param>
+    public OpenAICompatibleApiClient(HttpMessageHandler? handler = null, TimeSpan? partialInterval = null)
     {
+        _partialInterval = partialInterval ?? DefaultPartialInterval;
         // Each request carries its own timeout, so the client-wide 100 second default must not win.
-        _http = new HttpClient(handler ?? new SocketsHttpHandler()) { Timeout = Timeout.InfiniteTimeSpan };
+        _http = new HttpClient(new SameServerRedirectHandler(
+            handler ?? new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false }))
+        {
+            Timeout = Timeout.InfiniteTimeSpan,
+        };
     }
 
     public void Dispose() => _http.Dispose();
@@ -92,7 +119,7 @@ public sealed class OpenAICompatibleApiClient : IDisposable
     }
 
     /// <summary>Streams one generation and returns the accumulated raw text.</summary>
-    /// <param name="onPartialRawText">Receives the accumulated raw text after each text event, on the reading thread.</param>
+    /// <param name="onPartialRawText">Receives the accumulated raw text as text events arrive, on the reading thread.</param>
     public async Task<string> GenerateAsync(
         OpenAICompatibleEndpointConfiguration configuration,
         string? apiKey,
@@ -119,10 +146,14 @@ public sealed class OpenAICompatibleApiClient : IDisposable
         };
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
 
+        long started = Stopwatch.GetTimestamp();
         return await SendAsync(request, apiKey, GenerationTimeout, async (response, timeout) =>
         {
-            var stream = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
-            using var reader = new StreamReader(stream, Encoding.UTF8);
+            await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
+            var reader = new BoundedLineReader(
+                stream, OpenAICompatibleStreamLimits.MaxLineBytes, OpenAICompatibleStreamLimits.MaxResponseBytes);
+            int maxCharacters = OpenAICompatibleStreamLimits.MaxTextCharacters(options.MaxPredictionTokens);
+            long? lastPartial = null;
             var accumulated = new StringBuilder();
             var assembler = new OpenAICompatibleSseAssembler(mode);
             var sawEvent = false;
@@ -131,7 +162,9 @@ public sealed class OpenAICompatibleApiClient : IDisposable
             {
                 // The end of the stream is passed on as null, so a last event without its blank line still counts.
                 line = await reader.ReadLineAsync(timeout.Token).ConfigureAwait(false);
-                if (line is not null) timeout.CancelAfter(GenerationTimeout);
+                var remaining = OpenAICompatibleStreamLimits.MaxDuration - Stopwatch.GetElapsedTime(started);
+                if (remaining <= TimeSpan.Zero) throw OpenAICompatibleClientException.TookTooLong();
+                if (line is not null) timeout.CancelAfter(remaining < GenerationTimeout ? remaining : GenerationTimeout);
                 if (assembler.Next(line) is not { } sseEvent) continue;
                 switch (sseEvent.Kind)
                 {
@@ -140,7 +173,14 @@ public sealed class OpenAICompatibleApiClient : IDisposable
                     case OpenAICompatibleSseEventKind.Text:
                         sawEvent = true;
                         accumulated.Append(sseEvent.Value);
-                        onPartialRawText?.Invoke(accumulated.ToString());
+                        if (accumulated.Length > maxCharacters) throw OpenAICompatibleClientException.TooMuchText();
+                        if (onPartialRawText is null
+                            || (lastPartial is { } last && Stopwatch.GetElapsedTime(last) < _partialInterval))
+                        {
+                            break;
+                        }
+                        lastPartial = Stopwatch.GetTimestamp();
+                        onPartialRawText(accumulated.ToString());
                         break;
                     case OpenAICompatibleSseEventKind.Error:
                         throw OpenAICompatibleClientException.StreamError(sseEvent.Value!);

@@ -204,6 +204,19 @@ public sealed class OcrTextHygieneTests
         Assert.Equal(Texts(input), OcrTextHygiene.Clean(input, "").Split('\n'));
     }
 
+    private const string Chat = "Team Settings ...\n16\nWrite a reply, mention someone with @";
+
+    [Theory]
+    // Punctuation, a counter and a caret read as a letter, on its own or joined to the last word.
+    [InlineData("Team Settings...\n20\nWrite a reply mention someone with @\nThe launch moved to Thursdayl", false)]
+    [InlineData(Chat + "\nThe launch moved to Thursday I", false)]
+    [InlineData("16", false)]
+    [InlineData(Chat + "\nThe launch moved to Thursday\nSee you at the station tomorrow", true)]
+    public void ShowsUnexplainedText_LooksPastTheUsersOwnWords(string excerpt, bool expected)
+    {
+        Assert.Equal(expected, OcrTextHygiene.ShowsUnexplainedText(excerpt, Chat, ["The launch", "The launch moved to Thursday"]));
+    }
+
     [Theory]
     [InlineData("great job team \U0001F468\u200D\U0001F469\u200D\U0001F467\u200D\U0001F466")]
     [InlineData("sounds good \U0001F44D\U0001F3FD\U0001F44D\U0001F3FD")]

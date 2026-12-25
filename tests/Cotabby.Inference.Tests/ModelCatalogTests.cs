@@ -13,6 +13,14 @@ public sealed class ModelCatalogTests : IDisposable
     public void Available_ListsBuiltInModelsWhenTheFolderIsMissing() =>
         Assert.Equal(ModelCatalog.All, ModelCatalog.Available());
 
+    /// <summary>A branch URL would let a later push swap the file, and a model without a checksum cannot be installed.</summary>
+    [Fact]
+    public void BuiltInModels_ArePinnedToACommitWithAChecksum() => Assert.All(ModelCatalog.All, model =>
+    {
+        Assert.Matches(@"^https://huggingface\.co/[^/]+/[^/]+/resolve/[0-9a-f]{40}/[^/]+\.gguf\?download=true$", model.DownloadUrl);
+        Assert.Matches("^[0-9a-f]{64}$", model.Sha256);
+    });
+
     [Fact]
     public void Available_AddsEveryOtherGgufInTheFolder()
     {

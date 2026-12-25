@@ -52,6 +52,37 @@ public sealed class FileLoggerProviderTests : IDisposable
     }
 
     [Fact]
+    public void DeleteLogs_RemovesEveryLogFileAndKeepsLogging()
+    {
+        string[] others = ["cotabby.old.log", "cotabby.alt.log", "cotabby.alt.old.log", "cotabby.crash.log"];
+        foreach (var name in others) File.WriteAllText(Path.Combine(_directory, name), "typed text");
+        using (var provider = new FileLoggerProvider(LogPath))
+        {
+            var logger = provider.CreateLogger("Test");
+            logger.LogInformation("typed text");
+
+            provider.DeleteLogs();
+            logger.LogInformation("fresh");
+        }
+
+        Assert.Equal([LogPath], Directory.GetFiles(_directory));
+        Assert.Contains("fresh", File.ReadAllText(LogPath));
+        Assert.DoesNotContain("typed text", File.ReadAllText(LogPath));
+    }
+
+    [Fact]
+    public void DeleteLogs_LeavesAFileAnotherProcessHolds()
+    {
+        using var held = new FileStream(
+            Path.Combine(_directory, "cotabby.old.log"), FileMode.Create, FileAccess.Write, FileShare.None);
+        using var provider = new FileLoggerProvider(LogPath);
+
+        provider.DeleteLogs();
+
+        Assert.Equal(LogPath, provider.CurrentPath);
+    }
+
+    [Fact]
     public void CurrentPath_IsNullOnceDisposed()
     {
         var provider = new FileLoggerProvider(LogPath);

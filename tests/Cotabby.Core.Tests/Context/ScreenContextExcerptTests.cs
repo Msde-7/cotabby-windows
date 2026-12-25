@@ -89,6 +89,21 @@ public sealed class ScreenContextExcerptTests
     }
 
     [Fact]
+    public void LinesInsideTheFieldAreLeftOut()
+    {
+        // The draft on screen is a few keys ahead of the text read from the app.
+        var capture = new ScreenCapture(
+            [
+                new OcrLine("The newest message asks about the deadline", 1f, new OcrBounds(0.1, 0.3, 0.4, 0.05)),
+                new OcrLine("Screen Recording is on for every window", 1f, new OcrBounds(0.1, 0.6, 0.4, 0.05)),
+            ],
+            null, null, FieldBounds: new OcrBounds(0.05, 0.55, 0.6, 0.3));
+
+        Assert.Equal("The newest message asks about the deadline", Excerpt(capture, VisualContextConfiguration.Local));
+        Assert.DoesNotContain("every window", Excerpt(capture));
+    }
+
+    [Fact]
     public void NoRecognizedTextFallsBackToTheWindowTitle()
     {
         // An image-heavy window can read as nothing while its title still names the document.

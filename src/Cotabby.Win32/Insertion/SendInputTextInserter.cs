@@ -27,7 +27,8 @@ namespace Cotabby.Win32.Insertion;
 /// </para>
 /// <para>
 /// Before every batch of keys the foreground window is checked against the target field, so
-/// keys never land in a window the user switched to.
+/// keys never land in a window the user switched to. The focused field itself is read before the
+/// first batch and again before a paste, which also keeps them out of a password field.
 /// </para>
 /// </remarks>
 public sealed class SendInputTextInserter : ITextInserter
@@ -81,7 +82,13 @@ public sealed class SendInputTextInserter : ITextInserter
         Task? restore = null;
         try
         {
-            string? before = ReadPreceding(target);
+            var focused = ReadFocused();
+            if (!ForegroundTarget.AcceptsFocus(target, focused))
+            {
+                _logger.LogInformation("Edit skipped: the keyboard moved to another app or a secure field.");
+                return false;
+            }
+            string? before = Preceding(target, focused);
             if (before is not null && !EditRepair.StillBeforeCaret(target.PrecedingText, deleteCount, before))
             {
                 _logger.LogInformation("Edit skipped: the text before the caret changed since it was planned.");
@@ -90,9 +97,15 @@ public sealed class SendInputTextInserter : ITextInserter
             // The count is in UTF-16 units, and a host takes an emoji or a line break with one key.
             int backspaces = EditRepair.BackspacesFor(before ?? target.PrecedingText, deleteCount);
             // A paste saves the clipboard first, which can take a second. A key typed meanwhile
-            // would be deleted in place of the planned text, so the check runs again before the backspaces.
-            bool StillPlanned() => before is null || deleteCount <= 0 || ReadPreceding(target) is not { } now
-                || EditRepair.StillBeforeCaret(target.PrecedingText, deleteCount, now);
+            // would be deleted in place of the planned text, and the keyboard may have moved, so both
+            // checks run again before the first key.
+            bool StillPlanned()
+            {
+                var live = ReadFocused();
+                return ForegroundTarget.AcceptsFocus(target, live)
+                    && (before is null || deleteCount <= 0 || Preceding(target, live) is not { } now
+                        || EditRepair.StillBeforeCaret(target.PrecedingText, deleteCount, now));
+            }
             (bool inserted, restore) = await EditLockedAsync(target, backspaces, text, StillPlanned, ct).ConfigureAwait(false);
             if (inserted && restore is null) await RepairAsync(target, before, deleteCount, text, ct).ConfigureAwait(false);
             return inserted;
@@ -123,18 +136,22 @@ public sealed class SendInputTextInserter : ITextInserter
         return true;
     }
 
-    /// <summary>The text before the caret of the target field now, or null when it cannot be read.</summary>
-    private string? ReadPreceding(FocusedField target)
+    /// <summary>The field that has the keyboard now, or null when it cannot be read.</summary>
+    private FocusedField? ReadFocused()
     {
         try
         {
-            return _focus?.Refresh() is { } field && field.IsSameField(target) ? field.PrecedingText : null;
+            return _focus?.Refresh();
         }
         catch (Exception)
         {
             return null;
         }
     }
+
+    /// <summary>The text before the caret of the target field, or null when another field was read.</summary>
+    private static string? Preceding(FocusedField target, FocusedField? focused) =>
+        focused is not null && focused.IsSameField(target) ? focused.PrecedingText : null;
 
     /// <summary>
     /// Checks a typed edit once the host has had time to show it, and sends the keys it dropped. Only
@@ -148,7 +165,7 @@ public sealed class SendInputTextInserter : ITextInserter
         for (int waited = 0; waited <= VerifyTimeoutMs; waited += VerifyPollMs)
         {
             await Task.Delay(VerifyPollMs, ct).ConfigureAwait(false);
-            live = ReadPreceding(target);
+            live = Preceding(target, ReadFocused());
             if (live is null) return;
             // The edit is there, possibly followed by what the user typed since.
             if (SuggestionSessionReconciler.SpaceNormalized(live)
@@ -182,7 +199,7 @@ public sealed class SendInputTextInserter : ITextInserter
     /// Deletes before the caret and inserts, with the gate held. A paste also returns its pending
     /// clipboard restore.
     /// </summary>
-    /// <param name="stillPlanned">False when the text the backspaces delete changed since the edit was planned.</param>
+    /// <param name="stillPlanned">False when the keyboard moved or the text the backspaces delete changed since the edit was planned.</param>
     private async Task<(bool Inserted, Task? Restore)> EditLockedAsync(
         FocusedField target, int backspaces, string text, Func<bool> stillPlanned, CancellationToken ct)
     {
@@ -232,9 +249,9 @@ public sealed class SendInputTextInserter : ITextInserter
             return (await TypeInBurstsAsync(target, text, ct).ConfigureAwait(false), null);
         }
 
-        if (backspaces > 0 && !stillPlanned())
+        if (!stillPlanned())
         {
-            _logger.LogInformation("Paste skipped: the text before the caret changed while the clipboard was saved.");
+            _logger.LogInformation("Paste skipped: the field or the text before its caret changed while the clipboard was saved.");
             return (false, RestoreClipboardAsync(saved!, ownSequence, settle: false));
         }
 

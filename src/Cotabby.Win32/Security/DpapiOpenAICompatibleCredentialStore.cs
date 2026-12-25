@@ -8,7 +8,8 @@ namespace Cotabby.Win32.Security;
 
 /// <summary>
 /// Stores the optional endpoint bearer token in a file encrypted with DPAPI for the current
-/// Windows user. The token never reaches the settings file or the logs.
+/// Windows user. The token never reaches the settings file or the logs. The approved server is
+/// kept beside it the same way, so editing the settings file cannot point the token elsewhere.
 /// </summary>
 public sealed class DpapiOpenAICompatibleCredentialStore(string? filePath = null) : IOpenAICompatibleCredentialStore
 {
@@ -17,12 +18,9 @@ public sealed class DpapiOpenAICompatibleCredentialStore(string? filePath = null
         "Cotabby",
         "endpoint-credential.bin");
 
-    public string? ReadApiKey()
-    {
-        if (!File.Exists(_filePath)) return null;
-        var plain = ProtectedData.Unprotect(File.ReadAllBytes(_filePath), null, DataProtectionScope.CurrentUser);
-        return Encoding.UTF8.GetString(plain);
-    }
+    private string ApprovedServerPath => Path.Combine(Path.GetDirectoryName(_filePath)!, "endpoint-approved-server.bin");
+
+    public string? ReadApiKey() => Read(_filePath);
 
     public void SaveApiKey(string? apiKey)
     {
@@ -32,14 +30,26 @@ public sealed class DpapiOpenAICompatibleCredentialStore(string? filePath = null
             return;
         }
 
-        // A torn write would leave a file DPAPI cannot decrypt, losing the saved key.
-        AtomicFile.WriteAllBytes(
-            _filePath,
-            ProtectedData.Protect(Encoding.UTF8.GetBytes(key), null, DataProtectionScope.CurrentUser));
+        Write(_filePath, key);
     }
 
     public void DeleteApiKey()
     {
         if (File.Exists(_filePath)) File.Delete(_filePath);
     }
+
+    public string? ReadApprovedServer() => Read(ApprovedServerPath);
+
+    public void SaveApprovedServer(string record) => Write(ApprovedServerPath, record);
+
+    private static string? Read(string path)
+    {
+        if (!File.Exists(path)) return null;
+        var plain = ProtectedData.Unprotect(File.ReadAllBytes(path), null, DataProtectionScope.CurrentUser);
+        return Encoding.UTF8.GetString(plain);
+    }
+
+    // A torn write would leave a file DPAPI cannot decrypt, losing what was saved.
+    private static void Write(string path, string value) => AtomicFile.WriteAllBytes(
+        path, ProtectedData.Protect(Encoding.UTF8.GetBytes(value), null, DataProtectionScope.CurrentUser));
 }

@@ -17,6 +17,12 @@ public interface IOverlayPresenter
     /// <summary>Update the visible text in place without moving the anchor.</summary>
     void Update(string text);
 
+    /// <summary>
+    /// The head of the current text that is drawn, when the inline ghost had no room for all of it.
+    /// Null when all of it shows. An accept never inserts past it.
+    /// </summary>
+    string? TruncatedText { get; }
+
     /// <summary>Hide the overlay if visible.</summary>
     void Hide();
 }

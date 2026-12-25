@@ -30,7 +30,7 @@ public sealed class AppSettings
     // General
     public bool Enabled { get; set; } = true;
     public PauseState? Pause { get; set; }
-    public bool PauseOnBatterySaver { get; set; } = true;
+    public bool PauseOnBatterySaver { get; set; }
     public bool LaunchAtLogin { get; set; }
     public bool ShowFirstRunWelcome { get; set; } = true;
     public bool ShowTrayWordCount { get; set; } = true;
@@ -107,6 +107,9 @@ public sealed class AppSettings
     public KeyBinding AcceptAll { get; set; } = KeyBinding.Backtick;
     public KeyBinding GlobalToggle { get; set; } = KeyBinding.Unbound;
     public bool DoubleTapAcceptsAll { get; set; }
+
+    /// <summary>Leaves Tab to the app in one-line fields, so it still moves through a form.</summary>
+    public bool TabLeavesSingleLineFields { get; set; }
     public List<PerAppShortcutOverride> ShortcutOverrides { get; set; } = [];
 
     // Apps
@@ -116,7 +119,12 @@ public sealed class AppSettings
     // Appearance
     /// <summary>"auto" follows the system theme. Anything else is a "#RRGGBB" color.</summary>
     public string GhostTextColor { get; set; } = "auto";
+    public bool GhostTextBold { get; set; }
+    public bool GhostTextItalic { get; set; }
     public double GhostTextOpacity { get; set; } = 1.0;
+
+    /// <summary>Draws ghost text at the host's size and sets the three size settings below aside.</summary>
+    public bool MatchHostTextSize { get; set; }
     public double GhostTextSizeMultiplier { get; set; } = 1.0;
 
     /// <summary>Smallest size ghost text renders at, whatever the host's font. Kept at or below the ceiling.</summary>
@@ -159,6 +167,7 @@ public sealed class AppSettings
         AcceptAll = DoubleTapAcceptsAll ? KeyBinding.Unbound : AcceptAll,
         ShortcutOverrides = ShortcutOverrides.ToList(),
         DoubleTapAcceptsAll = DoubleTapAcceptsAll && AcceptWord.IsBound,
+        TabLeavesSingleLineFields = TabLeavesSingleLineFields,
         Granularity = AcceptanceMode,
         AcceptPunctuationWithWord = AcceptPunctuationWithWord,
         AddSpaceAfterAccept = AddSpaceAfterAccept,

@@ -60,9 +60,18 @@ public abstract class InlineCaptureController : IDisposable
         return Focus.Refresh();
     }
 
-    /// <summary>Deletes the typed run before the caret and inserts <paramref name="text"/> in its place.</summary>
-    protected async Task ReplaceTypedAsync(FocusedField field, int deleteCount, string text, string feature)
+    /// <summary>
+    /// Deletes the typed run before the caret and inserts <paramref name="text"/> in its place.
+    /// The field is read after the commit key, so one of another app than <paramref name="capturePid"/>,
+    /// which took focus in between, is left alone.
+    /// </summary>
+    protected async Task ReplaceTypedAsync(FocusedField field, int capturePid, int deleteCount, string text, string feature)
     {
+        if (field.ProcessId != capturePid)
+        {
+            Logger.LogInformation("{Feature} was not committed: focus moved to another app.", feature);
+            return;
+        }
         if (await Inserter.ReplaceAsync(field, deleteCount, text, CancellationToken.None).ConfigureAwait(false))
         {
             Logger.LogInformation("{Feature} committed (replaced {Count} chars).", feature, deleteCount);

@@ -80,6 +80,77 @@ public sealed class TypingHistoryScrubberTests
         Assert.Equal("Donaudampfschifffahrts".Length, scrubbed.TypedLength);
     }
 
+    /// <summary>Built from a prefix and filler, so no complete token appears here for secret scanners to flag.</summary>
+    private static string FakeKey(string prefix, int length, string alphabet = "abcdefghijklmnopqrstuvwxyz0123456789") =>
+        prefix + string.Concat(Enumerable.Range(0, length).Select(i => alphabet[i % alphabet.Length]));
+
+    public static TheoryData<string> VendorKeys =>
+    [
+        FakeKey("glpat-", 20),
+        FakeKey("xapp-1-", 12),
+        FakeKey("AS" + "IA", 16, "ABCDEFGHIJ0123456789"),
+        FakeKey("AI" + "za", 35),
+        FakeKey("hf" + "_", 34, "abcdefghijklmnopqrstuvwxyzABCDEFGH"),
+        FakeKey("npm" + "_", 36, "abcdefghijklmnopqrstuvwxyzABCDEFGH"),
+        FakeKey("pypi-" + "AgE", 20, "abcdefghijklmnopqrstuvwxyz"),
+        FakeKey("shp" + "at_", 32, "abcdef"),
+        FakeKey("sk" + "_live_", 16),
+        FakeKey("rk" + "_test_", 16),
+    ];
+
+    [Theory]
+    [MemberData(nameof(VendorKeys))]
+    public void VendorKeysAreRedacted(string key) =>
+        Assert.Equal("use [redacted] here", TypingHistoryScrubber.Scrub($"use {key} here"));
+
+    [Theory]
+    [InlineData("Call hf_hub_download before the run.")]
+    [InlineData("Install pypi-server on the build box.")]
+    [InlineData("The ASIAPACIFICREGIONAL office called.")]
+    [InlineData("Our sk-team meets on Fridays.")]
+    [InlineData("I forgot my password again, can you reset it?")]
+    [InlineData("The secret is out: we ship on Monday.")]
+    [InlineData("Use the tokenizer: it splits on spaces.")]
+    [InlineData("mypassword: is not a label we know")]
+    [InlineData("Ref 2026-10-04 and 12-345-6789 and 123-456-7890")]
+    [InlineData("Order 123456 shipped today.")]
+    [InlineData("The code 2024 release is out.")]
+    [InlineData("Error code 404 again.")]
+    [InlineData("Send it to zip code 94103.")]
+    [InlineData("Promo code SAVE20 still works.")]
+    [InlineData("Pin the tab and call 4821.")]
+    public void LookalikesInOrdinaryWritingStay(string text) => Assert.Equal(text, TypingHistoryScrubber.Scrub(text));
+
+    [Theory]
+    [InlineData("the password: hunter2 for now", "the password: [redacted] for now")]
+    [InlineData("Passwd = hunter2", "Passwd = [redacted]")]
+    [InlineData("pwd:abc", "pwd:[redacted]")]
+    [InlineData("DB_PASSWORD=s3cr3t ok", "DB_PASSWORD=[redacted] ok")]
+    [InlineData("GITHUB_TOKEN=abc ok", "GITHUB_TOKEN=[redacted] ok")]
+    // An unquoted value runs to the next whitespace, so a trailing comma goes with it.
+    [InlineData("secret=x, api_key: y, apikey=z", "secret=[redacted] api_key: [redacted] apikey=[redacted]")]
+    [InlineData(
+        """{"client_secret": "two words", "name": "Senad"}""", """{"client_secret": [redacted], "name": "Senad"}""")]
+    [InlineData("SSN 123-45-6789, thanks", "SSN [redacted], thanks")]
+    [InlineData("Your OTP 123456 expires soon", "Your OTP [redacted] expires soon")]
+    [InlineData("verification code is 482913.", "verification code is [redacted].")]
+    [InlineData("2FA code: 123 456", "2FA code: [redacted]")]
+    [InlineData("security code 123", "security code [redacted]")]
+    [InlineData("one-time code 9876", "one-time code [redacted]")]
+    [InlineData("code: 123456", "code: [redacted]")]
+    [InlineData("PIN: 4821", "PIN: [redacted]")]
+    public void LabeledSecretsLoseTheirValueButKeepTheLabel(string text, string expected) =>
+        Assert.Equal(expected, TypingHistoryScrubber.Scrub(text));
+
+    [Fact]
+    public void ALabeledSecretAcrossTheCaretIsRedactedWhole()
+    {
+        var scrubbed = TypingHistoryScrubber.Scrub(before: "my password: hun", after: "ter2 and more");
+
+        Assert.Equal("my password: [redacted] and more", scrubbed.Text);
+        Assert.Equal("my password: [redacted]".Length, scrubbed.TypedLength);
+    }
+
     [Fact]
     public void LongRecordsKeepTheirTail()
     {

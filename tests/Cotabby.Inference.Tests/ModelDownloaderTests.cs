@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using Cotabby.Core.Models;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -16,6 +17,7 @@ public sealed class ModelDownloaderTests : IDisposable
         Id = "test",
         DisplayName = "test",
         DownloadUrl = "https://example.test/models/test.gguf",
+        Sha256 = Convert.ToHexStringLower(SHA256.HashData(Gguf)),
         ApproxSizeBytes = Gguf.Length,
         ContextLength = 4096,
     };
@@ -117,7 +119,11 @@ public sealed class ModelDownloaderTests : IDisposable
     // A 64 byte model fetched over four connections of 16 bytes each.
     private static readonly byte[] Large = [.. "GGUF"u8, .. Enumerable.Range(0, 60).Select(i => (byte)i)];
 
-    private CotabbyModel LargeModel => _model with { ApproxSizeBytes = Large.Length };
+    private CotabbyModel LargeModel => _model with
+    {
+        ApproxSizeBytes = Large.Length,
+        Sha256 = Convert.ToHexStringLower(SHA256.HashData(Large)),
+    };
 
     private static Task DownloadSegmented(Handler handler, CotabbyModel model, CancellationToken ct = default) =>
         new ModelDownloader(new HttpClient(handler), NullLogger<ModelDownloader>.Instance)
@@ -294,6 +300,45 @@ public sealed class ModelDownloaderTests : IDisposable
         Assert.Contains("may have been truncated", error.Message);
         Assert.False(ModelDownloader.IsCached(model));
         Assert.False(File.Exists(FinalPath + ".part"));
+    }
+
+    [Fact]
+    public async Task Download_RejectsAFileWithAnotherChecksum()
+    {
+        byte[] tampered = [.. Gguf[..^1], 99];
+
+        var error = await Assert.ThrowsAsync<InvalidDataException>(
+            () => Download(new Handler(_ => Body(HttpStatusCode.OK, tampered))));
+
+        Assert.Contains("checksum", error.Message);
+        Assert.False(ModelDownloader.IsCached(_model));
+        Assert.False(File.Exists(FinalPath + ".part"));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("abc123")]
+    public async Task Download_RefusesAModelThatCannotBeVerifiedBeforeAnyRequest(string? sha256)
+    {
+        var handler = new Handler(_ => Body(HttpStatusCode.OK, Gguf));
+
+        var error = await Assert.ThrowsAsync<InvalidDataException>(
+            () => Download(handler, _model with { Sha256 = sha256 }));
+
+        Assert.Contains("no checksum", error.Message);
+        Assert.Empty(handler.Ranges);
+    }
+
+    /// <summary>A model installed before checksums, or replaced by the user, stays as it is.</summary>
+    [Fact]
+    public async Task Download_KeepsAnInstalledFileWithAnotherChecksum()
+    {
+        byte[] installed = [.. Gguf, 42];
+        _models.Write("test.gguf", installed);
+
+        await Download(new Handler(_ => throw new InvalidOperationException("no request expected")));
+
+        Assert.Equal(installed, File.ReadAllBytes(FinalPath));
     }
 
     private static HttpResponseMessage RangeNotSatisfiable(long? serverLength)

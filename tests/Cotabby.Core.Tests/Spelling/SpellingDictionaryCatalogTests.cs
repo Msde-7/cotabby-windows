@@ -31,7 +31,7 @@ public class SpellingDictionaryCatalogTests
     {
         // Normalize emits codes in this order, so it is a persistence and rendering contract.
         Assert.Equal(
-            ["en", "de", "es", "fr", "he", "it", "ru"],
+            ["en", "de", "es", "fr", "he", "it", "ru", "tr", "mk"],
             SpellingDictionaryCatalog.AllLanguages.Select(language => language.Code()));
     }
 
@@ -66,6 +66,6 @@ public class SpellingDictionaryCatalogTests
     {
         var directory = SpellingDictionaryResources.DefaultDirectory;
         Assert.True(File.Exists(Path.Combine(directory, "NOTICE.md")));
-        Assert.Equal(10, Directory.GetFiles(Path.Combine(directory, "Licenses")).Length);
+        Assert.Equal(13, Directory.GetFiles(Path.Combine(directory, "Licenses")).Length);
     }
 }

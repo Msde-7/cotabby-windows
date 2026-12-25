@@ -25,7 +25,7 @@ public static class BrowserAppDetector
         "Code", "Code - Insiders", "VSCodium", "Obsidian", "ClickUp",
         // The ChatGPT desktop app ships as the Codex build.
         "Codex", "ChatGPT",
-        "Slack", "Discord", "Notion",
+        "Slack", "Discord", "Notion", "Claude", "Signal",
     };
 
     public static bool IsBrowser(string? processName) =>

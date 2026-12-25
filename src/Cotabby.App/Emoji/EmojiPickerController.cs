@@ -170,7 +170,7 @@ public sealed class EmojiPickerController : InlineCaptureController
             field = Focus.Refresh() ?? field;
         }
         int deleteCount = EmojiQueryRun.DeleteCount(field, typedRun.Length);
-        await ReplaceTypedAsync(field, deleteCount, glyph, "Emoji").ConfigureAwait(false);
+        await ReplaceTypedAsync(field, captureField.ProcessId, deleteCount, glyph, "Emoji").ConfigureAwait(false);
     }
 
     private const int RunPublishPolls = 8;

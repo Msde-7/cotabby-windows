@@ -6,8 +6,15 @@ using Microsoft.Extensions.Logging;
 namespace Cotabby.Core.Context;
 
 /// <summary>What a screen read found: the recognized lines, where the field sat, and the window title.</summary>
-/// <param name="FocusBounds">The field in the capture's unit square, origin top left, or null.</param>
-public sealed record ScreenCapture(IReadOnlyList<OcrLine> Lines, OcrBounds? FocusBounds, string? WindowTitle);
+/// <param name="FocusBounds">The caret's line across the field in the capture's unit square, origin top left, or null.</param>
+/// <param name="ComposerBottom">Where the field and the controls right under it end in that square, or null.</param>
+/// <param name="FieldBounds">
+/// The part of the field whose text was read from the app, which the prompt has already. Lines read
+/// there are left out, since they only lag behind the typing.
+/// </param>
+public sealed record ScreenCapture(
+    IReadOnlyList<OcrLine> Lines, OcrBounds? FocusBounds, string? WindowTitle, double? ComposerBottom = null,
+    OcrBounds? FieldBounds = null);
 
 /// <summary>Captures the window around a field and recognizes its text.</summary>
 public interface IScreenTextReader
@@ -99,8 +106,9 @@ public sealed partial class ScreenContextSource : IDisposable
     public event Action<FocusedField>? FirstReadFinished;
 
     /// <summary>
-    /// Raised on the thread pool when a field's excerpt reads differently from the last one,
-    /// including the first. A refresh that reads the same text raises nothing.
+    /// Raised on the thread pool when a field's excerpt shows text that was not there before,
+    /// including the first excerpt. A refresh that reads the same screen, or only the user's own
+    /// words landing on it, raises nothing.
     /// </summary>
     public event Action<FocusedField>? ExcerptChanged;
 
@@ -109,7 +117,15 @@ public sealed partial class ScreenContextSource : IDisposable
     /// composer while the conversation changes, and the old conversation must not leak into the new one.
     /// </summary>
     public static string IdentityOf(FocusedField field) =>
-        $"{field.ProcessId}:{field.FieldId}:{TitleKey(field.WindowTitle)}";
+        $"{field.ProcessId}:{field.FieldId}:{IdentifyingTitle(field)}";
+
+    /// <summary>
+    /// The part of the title that tells conversations apart. It is empty in a browser, where web
+    /// apps rewrite the tab title on their own: Google Chat alternates it with "Ann messaged you"
+    /// every two seconds. There a changed screen text is what tells a new conversation.
+    /// </summary>
+    public static string IdentifyingTitle(FocusedField field) =>
+        BrowserAppDetector.IsBrowser(field.ProcessName) ? "" : TitleKey(field.WindowTitle);
 
     /// <summary>
     /// The title without what changes while the same document or conversation stays open: the
@@ -221,9 +237,16 @@ public sealed partial class ScreenContextSource : IDisposable
                 // Age counts from before the capture, so slow recognition cannot renew old pixels.
                 long capturedAt = _clock.GetTimestamp();
                 string? excerpt = await ExcerptAsync(field, session.Configuration, ct).ConfigureAwait(false);
+                bool changed = excerpt is not null;
+                if (excerpt is not null && session.LastText is { } last)
+                {
+                    // The same screen read a little differently keeps the text in use, and with it the
+                    // prompt the model has already evaluated.
+                    if (!VisualContextExcerptStability.IsMaterialChange(last, excerpt)) excerpt = last;
+                    changed = excerpt != last && OcrTextHygiene.ShowsUnexplainedText(excerpt, last, FieldTexts(field));
+                }
                 bool first = false;
                 bool firstRead = false;
-                bool changed = false;
                 TimeSpan wait;
                 TaskCompletionSource? wake;
                 lock (_gate)
@@ -232,7 +255,6 @@ public sealed partial class ScreenContextSource : IDisposable
                     firstRead = !session.Read;
                     session.Read = true;
                     first = session.Excerpt is null && excerpt is not null && session.LastText is null;
-                    changed = excerpt is not null && excerpt != session.LastText;
                     session.Excerpt = excerpt;
                     session.CapturedAt = capturedAt;
                     if (excerpt is not null) session.LastText = excerpt;
@@ -256,6 +278,13 @@ public sealed partial class ScreenContextSource : IDisposable
         {
             _logger.LogWarning(ex, "Reading screen context failed.");
         }
+    }
+
+    /// <summary>The text of a captured field, and of the same field now, in case words were accepted meanwhile.</summary>
+    private IEnumerable<string> FieldTexts(FocusedField captured)
+    {
+        yield return captured.Text;
+        if (_currentField() is { } now && now.IsSameField(captured)) yield return now.Text;
     }
 
     /// <summary>Waits out the refresh interval, or less when <paramref name="wake"/> completes first.</summary>
@@ -291,12 +320,16 @@ public sealed partial class ScreenContextSource : IDisposable
     public static string Excerpt(ScreenCapture capture, FocusedField field, VisualContextConfiguration configuration)
     {
         string fieldText = field.PrecedingText + " " + field.TrailingText;
+        var lines = capture.FieldBounds is { } own
+            ? capture.Lines.Where(line => line.Bounds is not { } bounds || !own.ContainsCenterOf(bounds)).ToList()
+            : capture.Lines;
         string cleaned = configuration.CapturesEntireWindow
             ? PromptContextSanitizer.Sanitize(
-                VisualContextExcerptSelector.Select(capture.Lines, fieldText, capture.FocusBounds, configuration.MaxSummaryCharacters),
+                VisualContextExcerptSelector.Select(
+                    lines, fieldText, capture.FocusBounds, capture.ComposerBottom, configuration.MaxSummaryCharacters),
                 configuration.MaxRecognizedCharacters)
             : PromptContextSanitizer.SanitizeOcr(
-                OcrTextHygiene.Clean(capture.Lines, fieldText, maxChars: configuration.MaxRecognizedCharacters),
+                OcrTextHygiene.Clean(lines, fieldText, maxChars: configuration.MaxRecognizedCharacters),
                 configuration.MaxRecognizedCharacters);
         string bounded = PromptContextSanitizer.Sanitize(cleaned, configuration.MaxSummaryCharacters);
         if (HasMeaningfulSignal(bounded, configuration)) return bounded;

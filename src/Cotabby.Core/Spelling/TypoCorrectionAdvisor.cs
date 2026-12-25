@@ -1,3 +1,4 @@
+using System.Globalization;
 using Cotabby.Core.Support;
 
 namespace Cotabby.Core.Spelling;
@@ -53,15 +54,15 @@ public sealed class TypoCorrectionAdvisor(
     }
 
     /// <summary>
-    /// Dictionary words starting with <paramref name="prefix"/>, in the one language the text is in.
-    /// Empty when the language is ambiguous or its dictionary is still loading.
+    /// Dictionary words starting with <paramref name="prefix"/>, in the one language the text is in,
+    /// and that language's case rules. Empty when the language is ambiguous or its dictionary is still loading.
     /// </summary>
-    public IReadOnlyList<WordPrefixIndex.Candidate> CompletionCandidates(
+    public (IReadOnlyList<WordPrefixIndex.Candidate> Words, CultureInfo CaseCulture) CompletionCandidates(
         string prefix, string precedingText, IEnumerable<string> enabledDictionaryCodes)
     {
         return LanguageOf(prefix, precedingText, enabledDictionaryCodes) is { } language
-            ? corrector.CompletionCandidates(prefix, language)
-            : [];
+            ? (corrector.CompletionCandidates(prefix, language), language.CaseCulture())
+            : ([], CultureInfo.InvariantCulture);
     }
 
     /// <summary>Whether a word a completion would produce is known, a fixable typo or an unknown word.</summary>

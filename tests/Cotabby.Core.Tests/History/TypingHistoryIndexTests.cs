@@ -118,4 +118,15 @@ public sealed class TypingHistoryIndexTests
             TypingHistoryQuery.StableText("a b c d e f", wordsPerBlock: 4),
             TypingHistoryQuery.StableText("a b c d e f g", wordsPerBlock: 4));
     }
+
+    [Theory]
+    [InlineData(7, 0)]
+    [InlineData(23, 16)]
+    [InlineData(47, 24)]
+    [InlineData(48, 48)]
+    public void StableTextMovesInLongerBlocksOnceTheTextIsLong(int typed, int kept)
+    {
+        string text = string.Join(' ', Enumerable.Range(1, typed));
+        Assert.Equal(string.Join(' ', Enumerable.Range(1, kept)), TypingHistoryQuery.StableText(text));
+    }
 }

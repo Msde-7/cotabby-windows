@@ -5,16 +5,17 @@ namespace Cotabby.Core.Suggestions;
 
 /// <summary>
 /// The rhythm of the letters just typed in one field, with no text kept. Generation may start
-/// during a burst, but a suggestion mid-word waits a little longer than the recent gap between
-/// letters, so it does not flash up between two keys. Times are passed in so tests need no clock.
+/// during a burst, but a suggestion mid-word waits for part of the recent gap between letters, so
+/// it does not flash up for a moment between two keys. Times are passed in so tests need no clock.
 /// </summary>
 public sealed class TypingCadence
 {
     private const int MaxIntervals = 6;
     private const double MinInterval = 0.025;
     private const double MaxInterval = 0.6;
-    private const double MinQuietWindow = 0.08;
-    private const double MaxQuietWindow = 0.22;
+    private const double MinQuietWindow = 0.02;
+    private const double MaxQuietWindow = 0.05;
+    private const double DefaultQuietWindow = 0.04;
 
     private readonly Lock _lock = new();
     private readonly List<double> _intervals = [];
@@ -69,12 +70,12 @@ public sealed class TypingCadence
             {
                 return 0;
             }
-            // Bounded presentation limits, not a debounce. Before a rhythm exists, 80 ms only
-            // absorbs a brief hesitation.
+            // Bounded presentation limits, not a debounce. The window runs from the last letter, so
+            // it overlaps the generation and has usually passed by the time there is text to show.
             var ordered = _intervals.Order().ToList();
             double quietWindow = ordered.Count >= 2
-                ? Math.Min(MaxQuietWindow, Math.Max(MinQuietWindow, ordered[ordered.Count / 2] * 1.2))
-                : MinQuietWindow;
+                ? Math.Min(MaxQuietWindow, Math.Max(MinQuietWindow, ordered[ordered.Count / 2] * 0.4))
+                : DefaultQuietWindow;
             return Math.Max(0, quietWindow - Math.Max(0, seconds - last));
         }
     }

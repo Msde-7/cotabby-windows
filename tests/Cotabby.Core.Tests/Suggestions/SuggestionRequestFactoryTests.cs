@@ -111,6 +111,19 @@ public sealed class SuggestionRequestFactoryTests
     }
 
     [Fact]
+    public void Build_RedactsSecretsInClipboardContext()
+    {
+        string clipboard = Clipboard("staging key sk-live-abcd-efgh-ijkl-mnop-1234 expires friday");
+
+        Assert.Equal("staging key redacted expires friday", clipboard);
+    }
+
+    [Theory]
+    [InlineData("ghp_abcdefghijklmnopqrstuvwxyz0123456789")]
+    [InlineData("  4111-1111-1111-1111  ")]
+    public void Build_DropsClipboardContextThatIsOnlyASecret(string secret) => Assert.Equal("", Clipboard(secret));
+
+    [Fact]
     public void Build_OmitsClipboardContextWhenDisabled()
     {
         Assert.Equal("", Clipboard("Copied project notes.", SuggestionSettings.Default));

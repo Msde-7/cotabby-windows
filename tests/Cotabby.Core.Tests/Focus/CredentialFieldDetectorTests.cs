@@ -55,6 +55,10 @@ public sealed class CredentialFieldDetectorTests
     [InlineData("otp-3")]
     [InlineData("OTPCode")]
     [InlineData("one-time-code")]
+    [InlineData("api_key")]
+    [InlineData("accessToken")]
+    [InlineData("secret_access_key")]
+    [InlineData("user_ssn")]
     public void IdentifierNamesCredential_SignInIds(string id) =>
         Assert.True(CredentialFieldDetector.IdentifierNamesCredential(id));
 
@@ -65,6 +69,8 @@ public sealed class CredentialFieldDetectorTests
     [InlineData("userInput")]
     [InlineData("shipping")]
     [InlineData("mailbox")]
+    [InlineData("token_count")]
+    [InlineData("primary_key")]
     [InlineData("identifier")]
     [InlineData("q")]
     [InlineData("")]

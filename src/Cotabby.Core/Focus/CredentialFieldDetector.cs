@@ -32,6 +32,7 @@ public static partial class CredentialFieldDetector
         "email", "mail", "username", "userid", "login", "logon", "signin", "passwd", "password", "pwd",
         "passcode", "otp", "totp", "mfa", "2fa", "phone", "telephone", "tel", "mobile", "msisdn", "pin",
         "cvc", "cvv", "cardnumber", "identifierid", "onetimecode", "verificationcode", "securitycode", "authcode",
+        "apikey", "secretkey", "secretaccesskey", "accesstoken", "privatekey", "seedphrase", "recoveryphrase", "ssn",
     ];
 
     private static readonly string[] QualifierIdentifierWords =
@@ -110,7 +111,8 @@ public static partial class CredentialFieldDetector
     [GeneratedRegex(@"^[^\s@/:]+@[^\s@/:]*$")]
     private static partial Regex AddressEntry();
 
-    private static bool ContainsWord(string keyword, string label)
+    /// <summary>True when the keyword is in the label with no letter or digit next to it. Both are lowercase.</summary>
+    internal static bool ContainsWord(string keyword, string label)
     {
         int from = 0;
         while (true)

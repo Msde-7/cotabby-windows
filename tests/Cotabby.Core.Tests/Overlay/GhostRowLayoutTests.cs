@@ -11,8 +11,9 @@ public sealed class GhostRowLayoutTests
     private static double Width(string text) => text.Length * 10;
 
     private static GhostRowLayout.Result? Make(
-        string text, double firstRow = 300, double? band = 300, double keycap = 0, bool rightToLeft = false) =>
-        GhostRowLayout.Make(new GhostRowLayout.Input(text, firstRow, band, keycap, rightToLeft), Width);
+        string text, double firstRow = 300, double? band = 300, double keycap = 0, bool rightToLeft = false,
+        int rowsThatFit = int.MaxValue) =>
+        GhostRowLayout.Make(new GhostRowLayout.Input(text, firstRow, band, keycap, rightToLeft, rowsThatFit), Width);
 
     [Fact]
     public void TextThatFits_IsOneRow()
@@ -39,6 +40,14 @@ public sealed class GhostRowLayoutTests
         var layout = Make(Long, firstRow: 125, band: null)!;
         Assert.Equal([" alpha bravo"], layout.Rows);
         Assert.True(layout.IsTruncated);
+    }
+
+    [Fact]
+    public void ShownHead_CountsTheLineBreaksBetweenRows()
+    {
+        const string text = " alpha\nbravo charlie delta";
+        Assert.Equal(" alpha", Make(text, band: null)!.ShownHead(text));
+        Assert.Equal(text, Make(text, band: 130)!.ShownHead(text));
     }
 
     [Fact]
@@ -107,6 +116,38 @@ public sealed class GhostRowLayoutTests
     [Fact]
     public void HardNewlineAtTheCaret_WithOneRowDeclines() =>
         Assert.Null(Make("\ntwo", band: null));
+
+    [Fact]
+    public void RowsBelowTheFieldAreCutAtALineBreak()
+    {
+        var layout = Make("?\nHi, I am interested.", rowsThatFit: 1)!;
+        Assert.Equal(["?"], layout.Rows);
+        Assert.True(layout.IsTruncated);
+        Assert.Equal(2, Make("?\nHi, I am interested.", rowsThatFit: 2)!.Rows.Count);
+    }
+
+    [Fact]
+    public void RowsBelowTheFieldAreCutAtAWord()
+    {
+        var layout = Make(Long, firstRow: 100, band: 150, rowsThatFit: 2)!;
+        Assert.Equal([" alpha ", "bravo charlie"], layout.Rows);
+        Assert.True(layout.IsTruncated);
+    }
+
+    [Fact]
+    public void AnEmptyCaretRowNeedsRoomBelowIt()
+    {
+        Assert.Null(Make("alpha bravo", firstRow: 5, rowsThatFit: 1));
+        Assert.Equal(["", "alpha bravo"], Make("alpha bravo", firstRow: 5, rowsThatFit: 2)!.Rows);
+    }
+
+    [Fact]
+    public void ACutThatLeavesNothingToSeeDeclines() =>
+        Assert.Null(Make("\nHi", rowsThatFit: 1));
+
+    [Fact]
+    public void AHeadCutAtTheFieldsBottomDropsTheKeycap() =>
+        Assert.False(Make("?\nHi", keycap: 30, rowsThatFit: 1)!.ShowsKeycap);
 
     [Fact]
     public void RightToLeft_IsOneRowAndDeclinesALineBreak()

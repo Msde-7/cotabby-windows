@@ -35,6 +35,13 @@ public enum GhostFontProvenance
     CaretDerivedCalibrated,
 }
 
+public static class GhostFontProvenanceExtensions
+{
+    /// <summary>True when no reported size backs this one, only the height of the caret box.</summary>
+    public static bool SizeIsCaretBoxGuess(this GhostFontProvenance provenance) =>
+        provenance is GhostFontProvenance.CaretDerived or GhostFontProvenance.CaretDerivedCalibrated;
+}
+
 /// <summary>What is known about the host's text. Sizes and widths are in the measurer's unit.</summary>
 public sealed record GhostFontInput
 {

@@ -72,6 +72,26 @@ public sealed class SecureFieldDetectorTests
         Assert.True(SecureFieldDetector.IsSecure("Edit", null, marker));
 
     [Theory]
+    [InlineData("Your API keys")]
+    [InlineData("AWS secret access key")]
+    [InlineData("Personal access token")]
+    [InlineData("Private key")]
+    [InlineData("Secret Recovery Phrase")]
+    [InlineData("Seed phrase")]
+    [InlineData("SSN (last 4 digits)")]
+    public void IsSecure_SecretsThatAreNotPasswords(string marker) =>
+        Assert.True(SecureFieldDetector.IsSecure("Edit", null, marker));
+
+    [Theory]
+    [InlineData("Token count")]
+    [InlineData("Keyboard shortcut")]
+    [InlineData("Primary key column")]
+    [InlineData("CSS classnames")]
+    [InlineData("Lessons learned")]
+    public void IsSecure_WordsNearASecretAreNotSecure(string marker) =>
+        Assert.False(SecureFieldDetector.IsSecure("Edit", null, marker));
+
+    [Theory]
     [InlineData("Suche")]
     [InlineData("Rechercher")]
     [InlineData("Nachricht schreiben")]
@@ -106,6 +126,11 @@ public sealed class SecureFieldDetectorTests
     [InlineData("Podaj hasło")]
     [InlineData("Zadejte heslo")]
     [InlineData("Şifrenizi girin")]
+    [InlineData("sifre")]
+    [InlineData("Parola")]
+    [InlineData("losenord")]
+    [InlineData("Potwierdź hasła")]
+    [InlineData("Подтверждение пароля")]
     public void IsSecure_LocalizedMarkersAtAWordOrCompoundStillMatch(string marker) =>
         Assert.True(SecureFieldDetector.IsSecure("Edit", null, marker));
 }

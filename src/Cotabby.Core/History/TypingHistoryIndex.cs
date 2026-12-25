@@ -14,9 +14,11 @@ public sealed record TypingHistoryQuery(string Text, string BundleIdentifier, st
     /// <summary>
     /// The query text from the caret prefix, rounded down to a whole block of words. The local
     /// runtime reuses its cache for the unchanged head of the prompt, and examples sit in that
-    /// head, so they only change once a block of words has been typed.
+    /// head, so they only change once a block of words has been typed. Blocks are short at first, so
+    /// a brief message gets examples early, and <paramref name="laterWordsPerBlock"/> long after that.
     /// </summary>
-    public static string StableText(string precedingText, int wordsPerBlock = 8, int maxWords = 48)
+    public static string StableText(
+        string precedingText, int wordsPerBlock = 8, int laterWordsPerBlock = 24, int maxWords = 48)
     {
         // Words are counted in place and only the kept ones are copied: this runs per request on
         // up to a whole capture window of text.
@@ -28,7 +30,8 @@ public sealed record TypingHistoryQuery(string Text, string BundleIdentifier, st
             if (!isSpace && !inWord) wordCount++;
             inWord = !isSpace;
         }
-        int completeBlocks = wordCount / wordsPerBlock * wordsPerBlock;
+        int block = wordCount < laterWordsPerBlock ? wordsPerBlock : laterWordsPerBlock;
+        int completeBlocks = wordCount / block * block;
         if (completeBlocks == 0) return "";
         int start = Math.Max(0, completeBlocks - maxWords);
         var words = new string[completeBlocks - start];

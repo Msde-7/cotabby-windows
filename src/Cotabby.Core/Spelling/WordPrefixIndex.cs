@@ -1,3 +1,4 @@
+using System.Globalization;
 using Cotabby.Core.Text;
 
 namespace Cotabby.Core.Spelling;
@@ -14,10 +15,13 @@ public sealed class WordPrefixIndex
     public readonly record struct Candidate(string Word, long Frequency);
 
     private readonly Candidate[] _words;
+    private readonly CultureInfo _culture;
 
     /// <param name="contents">Dictionary lines of a word and its count.</param>
-    public WordPrefixIndex(string contents)
+    /// <param name="culture">The case rules of the dictionary's language. Invariant when null.</param>
+    public WordPrefixIndex(string contents, CultureInfo? culture = null)
     {
+        _culture = culture ?? CultureInfo.InvariantCulture;
         _words = [.. FrequencyDictionaryFormat.Entries(contents)
             .Where(e => e.Count > 0 && e.Word.Length > 0 && new GraphemeString(e.Word).All(g => g.IsLetter))
             .Select(e => new Candidate(e.Word, e.Count))
@@ -27,7 +31,7 @@ public sealed class WordPrefixIndex
     /// <summary>The two most frequent longer words starting with <paramref name="prefix"/>, ignoring its case.</summary>
     public IReadOnlyList<Candidate> Candidates(string prefix)
     {
-        prefix = prefix.ToLowerInvariant();
+        prefix = prefix.ToLower(_culture);
         if (GraphemeString.CountOf(prefix) < 3) return [];
 
         int low = 0;
@@ -66,21 +70,26 @@ public static class WordCompletionFallback
     /// <summary>
     /// The letters that finish <paramref name="prefix"/>, or null when the choice is not clear.
     /// A word that appears in the document or glossary with one spelling wins. Otherwise the top
-    /// dictionary word needs a clear frequency margin over the next.
+    /// dictionary word needs a clear frequency margin over the next. Case is compared by the rules
+    /// of <paramref name="culture"/>, or invariantly when it is null.
     /// </summary>
     public static string? Suffix(
-        string prefix, IReadOnlySet<string> references, IReadOnlyList<WordPrefixIndex.Candidate> dictionaryCandidates)
+        string prefix,
+        IReadOnlySet<string> references,
+        IReadOnlyList<WordPrefixIndex.Candidate> dictionaryCandidates,
+        CultureInfo? culture = null)
     {
+        culture ??= CultureInfo.InvariantCulture;
         var prefixGraphemes = new GraphemeString(prefix);
         if (prefixGraphemes.Count < 3 || !prefixGraphemes.All(g => g.IsLetter)) return null;
 
-        string lowered = prefix.ToLowerInvariant();
+        string lowered = prefix.ToLower(culture);
         var matches = references
             .Where(word => GraphemeString.CountOf(word) > prefixGraphemes.Count
-                && word.ToLowerInvariant().StartsWith(lowered, StringComparison.Ordinal))
+                && word.ToLower(culture).StartsWith(lowered, StringComparison.Ordinal))
             .ToList();
         string word;
-        if (matches.Select(m => m.ToLowerInvariant()).Distinct().Count() == 1)
+        if (matches.Select(m => m.ToLower(culture)).Distinct().Count() == 1)
         {
             word = matches.OrderBy(m => m, StringComparer.Ordinal).First();
         }
@@ -101,11 +110,11 @@ public static class WordCompletionFallback
 
         var wordGraphemes = new GraphemeString(word);
         if (wordGraphemes.Count <= prefixGraphemes.Count
-            || wordGraphemes.Prefix(prefixGraphemes.Count).ToLowerInvariant() != lowered)
+            || wordGraphemes.Prefix(prefixGraphemes.Count).ToLower(culture) != lowered)
         {
             return null;
         }
         string suffix = word[wordGraphemes.Offset(prefixGraphemes.Count)..];
-        return prefixGraphemes.All(g => g.IsUppercase) ? suffix.ToUpperInvariant() : suffix;
+        return prefixGraphemes.All(g => g.IsUppercase) ? suffix.ToUpper(culture) : suffix;
     }
 }

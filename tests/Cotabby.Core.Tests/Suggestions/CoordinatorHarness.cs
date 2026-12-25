@@ -102,6 +102,17 @@ public abstract class CoordinatorHarness : IAsyncDisposable
     /// <summary>Completes once the UI context has handled every key pressed and everything posted so far.</summary>
     protected Task KeysHandled() => _pump.Drained();
 
+    /// <summary>Stops the UI context from running anything more until the result is set.</summary>
+    protected TaskCompletionSource PauseUi()
+    {
+        var resume = new TaskCompletionSource();
+        _pump.Post(_ => resume.Task.Wait(TimeSpan.FromSeconds(10)), null);
+        return resume;
+    }
+
+    /// <summary>Waits until no request runs, without needing the UI context.</summary>
+    protected Task RequestsFinished() => Eventually(() => _work.IsIdle, "the request finishes");
+
     /// <summary>
     /// Waits until the coordinator has nothing left that could change what shows or what lands in
     /// the field: the UI context has run everything posted to it, no request waits or generates

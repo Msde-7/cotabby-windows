@@ -18,7 +18,7 @@ public sealed class SuggestionSessionReconcilerTests
         var result = SuggestionSessionReconciler.Apply(Session, Keys.Char('w'));
 
         Assert.Equal(Outcome.Advance, result.Outcome);
-        Assert.Equal(Session with { PredictedText = "orld" }, result.Next);
+        Assert.Equal(Session with { PredictedText = "orld", Consumed = 1 }, result.Next);
     }
 
     [Fact]

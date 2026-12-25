@@ -113,8 +113,10 @@ public static class SuggestionRequestFactory
     private static string ActiveClipboardContext(string? rawContext, SuggestionSettings settings, string prefix)
     {
         if (!settings.ClipboardContext || rawContext is null) return "";
+        // On the raw text, because sanitizing splits a key at its dashes into pieces that no longer look like one.
+        if (ClipboardSecretRedactor.PromptSafeText(rawContext) is not { } safeContext) return "";
 
-        string sanitized = PromptContextSanitizer.Sanitize(rawContext);
+        string sanitized = PromptContextSanitizer.Sanitize(safeContext);
         if (!PromptContextSanitizer.ContainsAlphanumericSignal(sanitized)) return "";
 
         return ClippedText(ClipboardContentDistiller.Distill(sanitized, prefix), MaxClipboardContextCharacters);

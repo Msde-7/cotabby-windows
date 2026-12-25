@@ -62,18 +62,19 @@ public sealed class SymSpellCorrector : ISpellingLexicon, IDisposable
     /// </summary>
     public string? BestCorrection(string word, SpellingDictionaryLanguage language = SpellingDictionaryLanguage.English)
     {
-        var lowered = word.ToLowerInvariant();
+        var culture = language.CaseCulture();
+        var lowered = word.ToLower(culture);
         if (CachedEntryOrRequestLoad(language)?.SymSpell.BestSuggestion(lowered) is not { Distance: > 0 } suggestion
-            || suggestion.Term.ToLowerInvariant() == lowered)
+            || suggestion.Term.ToLower(culture) == lowered)
         {
             return null;
         }
-        return TypoCaseTransfer.Apply(word, suggestion.Term);
+        return TypoCaseTransfer.Apply(word, suggestion.Term, culture);
     }
 
     /// <inheritdoc />
     public bool IsKnownWord(string word, SpellingDictionaryLanguage language) =>
-        CachedEntryOrRequestLoad(language)?.SymSpell.Contains(word.ToLowerInvariant()) ?? true;
+        CachedEntryOrRequestLoad(language)?.SymSpell.Contains(word.ToLower(language.CaseCulture())) ?? true;
 
     /// <summary>
     /// Dictionary words that start with <paramref name="prefix"/>, for the local word-ending
@@ -122,9 +123,10 @@ public sealed class SymSpellCorrector : ISpellingLexicon, IDisposable
                 return;
             }
 
+            contents = SpellingDictionaryCaseNormalizer.Lowercased(contents, language.CaseCulture());
             var symSpell = new SymSpell();
             symSpell.LoadDictionary(contents, _cancellation.Token);
-            var prefixes = new WordPrefixIndex(contents);
+            var prefixes = new WordPrefixIndex(contents, language.CaseCulture());
             lock (_lock) Publish(language, new CacheEntry(symSpell, prefixes));
             _logger.LogInformation(
                 "SymSpell loaded {Count} {Language} words for correction.", symSpell.WordCount, language.DisplayName());

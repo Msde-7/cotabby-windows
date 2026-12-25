@@ -175,7 +175,7 @@ internal sealed class FakeHook : IKeyboardHook, IKeyInjector
         }
         if (_hold.Arrive(item.Key, item.Source == Source.Replay) != KeyRoute.Deliver) return true;
 
-        ev = ev with { IsReplay = item.Source == Source.Replay };
+        ev = ev with { IsReplay = ev.IsReplay || item.Source == Source.Replay };
         var args = new KeyEventArgs(ev);
         _raising = item.Key;
         try
@@ -456,6 +456,11 @@ internal sealed class RecordingOverlay : IOverlayPresenter
     public bool ShowsCorrection => Style == OverlayStyle.Correction;
 
     public ScreenRect Anchor { get; private set; }
+
+    /// <summary>When set, only this many characters are drawn, as in a field with room for one row.</summary>
+    public int? Room { get; set; }
+
+    public string? TruncatedText => Room is { } room && room < Text.Length ? Text[..room] : null;
 
     /// <summary>The field the last suggestion was drawn for.</summary>
     public FocusedField? Field { get; private set; }

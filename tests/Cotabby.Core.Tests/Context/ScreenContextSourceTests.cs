@@ -32,11 +32,18 @@ public sealed class ScreenContextSourceTests : IDisposable
         /// <summary>Nothing can be captured, as for a protected window.</summary>
         public volatile bool Blank;
 
+        /// <summary>What the field shows, when anything.</summary>
+        public volatile string? Draft;
+
+        public volatile Action? OnRead;
+
         public Task<ScreenCapture?> ReadAsync(FocusedField field, VisualContextConfiguration configuration, CancellationToken ct)
         {
             Reads.Enqueue(field);
             if (Blank) return Task.FromResult<ScreenCapture?>(null);
-            OcrLine[] lines = [new($"Please review the {Topic} in {field.WindowTitle}", 0.95f)];
+            OnRead?.Invoke();
+            List<OcrLine> lines = [new($"Please review the {Topic} in {field.WindowTitle}", 0.95f)];
+            if (Draft is { } draft) lines.Add(new OcrLine(draft, 0.95f));
             return Task.FromResult<ScreenCapture?>(new ScreenCapture(lines, null, field.WindowTitle));
         }
     }
@@ -236,6 +243,39 @@ public sealed class ScreenContextSourceTests : IDisposable
         await WaitUntil(() => _reader.Reads.Count >= reads + 3);
         Assert.Equal(2, _changes.Count);
         Assert.Contains("quarterly travel plans", source.For(field));
+    }
+
+    [Fact]
+    public async Task ARereadOfTheSameScreenKeepsTheExcerptInUse()
+    {
+        var source = Source(refreshInterval: TimeSpan.FromMilliseconds(5));
+        var field = Field();
+        string before = await TrackUntilReady(source, field);
+
+        // One word is read differently.
+        _reader.Topic = "budqet spreadsheet";
+        int reads = _reader.Reads.Count;
+        await WaitUntil(() => _reader.Reads.Count >= reads + 3);
+
+        Assert.Equal(before, source.For(field));
+        Assert.Single(_changes);
+    }
+
+    [Fact]
+    public async Task TheUsersOwnWordsLandingOnScreenAreNoChange()
+    {
+        var source = Source(refreshInterval: TimeSpan.FromMilliseconds(5));
+        var field = Field();
+        await TrackUntilReady(source, field);
+
+        // The words are accepted after the field was read and before the pixels were.
+        const string accepted = "The vendor call moved to Thursday afternoon";
+        _reader.OnRead = () => _current = field with { Text = accepted };
+        _reader.Draft = accepted;
+        int reads = _reader.Reads.Count;
+        await WaitUntil(() => _reader.Reads.Count >= reads + 3);
+
+        Assert.Single(_changes);
     }
 
     /// <summary>Reads finish within this on real timers, so a count that holds this long has stopped.</summary>

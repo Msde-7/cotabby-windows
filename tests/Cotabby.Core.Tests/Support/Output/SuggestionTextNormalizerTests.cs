@@ -45,11 +45,63 @@ public class SuggestionTextNormalizerTests
     }
 
     [Theory]
-    [InlineData("\n\nnext words only\nsecond paragraph should be dropped", "next words only")]
+    [InlineData("\n\nnext words only\nsecond paragraph should be dropped", " next words only")]
     [InlineData("next\r\nsecond", "next")]
     public void SingleLineKeepsOnlyTheFirstContentLine(string raw, string expected)
     {
         Assert.Equal(expected, Normalize(raw, Request()));
+    }
+
+    [Theory]
+    [InlineData("Hello", "\nworld", " world")]
+    [InlineData("почему то на русском", "\nчасто пишут", " часто пишут")]
+    [InlineData("Hello ", "\nworld", "world")]
+    [InlineData("Hello\n", "\nworld", "world")]
+    [InlineData("Hello", "\n  world", " world")]
+    [InlineData("Hello", " \t\n \tworld", " world")]
+    [InlineData("", "\nHello", "Hello")]
+    [InlineData("Hello", "\n, world", ", world")]
+    [InlineData("Hello", "\n- world", "- world")]
+    [InlineData("(", "\nhello", "hello")]
+    [InlineData("今日は", "\n良い天気", "良い天気")]
+    [InlineData("hello world", "\nworld is great", " is great")]
+    // Brackets, quotes and symbols start a token as a word does.
+    [InlineData("Hello", "\n (for example)", " (for example)")]
+    [InlineData("Hello", "\n\"quoted\"", " \"quoted\"")]
+    [InlineData("Hello", "\n'quoted'", " 'quoted'")]
+    [InlineData("It costs", "\n $5", " $5")]
+    [InlineData("Thanks", "\n😀 see you", " 😀 see you")]
+    [InlineData("He said \"", "\n(maybe)", "(maybe)")]
+    // Without a line break the model's own spacing stands.
+    [InlineData("sched", "ule\n", "ule")]
+    [InlineData("sched", "\tule", "ule")]
+    [InlineData("Hello", "  world", "  world")]
+    public void ARemovedLeadingLineBreakStillSeparatesWords(string precedingText, string raw, string expected)
+    {
+        Assert.Equal(expected, Normalize(raw, Request(precedingText)));
+    }
+
+    [Theory]
+    [InlineData("Hello", "PROMPT \nworld", " world")]
+    [InlineData("Hello", "Hello\nworld", " world")]
+    [InlineData("Hello", "PROMPT\nHello\nworld", " world")]
+    [InlineData("Hello", "Task: \nContinuation:world", " world")]
+    [InlineData("Hello", "Continuation:\nworld", " world")]
+    // The break before an echoed prefix does not separate it from its own ending.
+    [InlineData("sched", "PROMPT\nschedule", "ule")]
+    [InlineData("  sched", "PROMPT\n  schedule", "ule")]
+    [InlineData("\n sched", "PROMPT\n\n schedule", "ule")]
+    [InlineData("sched", "PROMPT\tule", "ule")]
+    public void ALineBreakAroundEchoedTextCountsOnlyAtTheSeam(string precedingText, string raw, string expected)
+    {
+        Assert.Equal(expected, Normalize(raw, Request(precedingText)));
+    }
+
+    [Fact]
+    public void AnEchoedPrefaceLineIsCut()
+    {
+        Assert.Equal(" soon", Normalize(" soon Nearby on screen: Inbox", Request()));
+        Assert.Equal("4 5.6 Sol", Normalize("4 5.6 Sol\nThe user usually writes in", Request("GPT ", isMultiLineEnabled: true)));
     }
 
     [Fact]
@@ -99,6 +151,7 @@ public class SuggestionTextNormalizerTests
     [InlineData("Notes", "first line\nsecond line\n\nrunaway paragraph", "first line\nsecond line")]
     [InlineData("Notes", "first line\nsecond line", "first line\nsecond line")]
     [InlineData("Notes", "\n\nfirst line\nsecond line", "first line\nsecond line")]
+    [InlineData("Notes", " \nfirst line", " \nfirst line")]
     // Carriage returns are removed up front. Left in place they would trip the safety gate.
     [InlineData("Notes", "one\r\ntwo", "one\ntwo")]
     public void MultiLine(string precedingText, string raw, string expected)
@@ -118,7 +171,7 @@ public class SuggestionTextNormalizerTests
 
     [Theory]
     [InlineData("<think>the user is mid-sentence</think>next words", "next words")]
-    [InlineData("<think>line one\nline two</think>\nnext words", "next words")]
+    [InlineData("<think>line one\nline two</think>\nnext words", " next words")]
     [InlineData("<think>first</think>real<think>second never closes", "real")]
     public void StripsThinkBlocks(string raw, string expected)
     {
@@ -138,6 +191,8 @@ public class SuggestionTextNormalizerTests
         CompletionSuppressionReason.DuplicatesTrailingText)]
     [InlineData("hello world", "", "world", "", CompletionSuppressionReason.EchoesPrecedingText)]
     [InlineData("x", "", "abc\uFFFD", "", CompletionSuppressionReason.UnsafeToInsert)]
+    [InlineData("x", "", "see the\u202E report", "", CompletionSuppressionReason.UnsafeToInsert)]
+    [InlineData("x", "", "pass\u200Bword", "", CompletionSuppressionReason.UnsafeToInsert)]
     public void AttributesEverySuppression(
         string precedingText, string trailingText, string raw, string expectedText,
         CompletionSuppressionReason? expectedSuppression)

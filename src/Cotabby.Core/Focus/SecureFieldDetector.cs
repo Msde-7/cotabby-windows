@@ -21,6 +21,10 @@ public static class SecureFieldDetector
         "secure", "password", "passcode", "passphrase", "cvv", "cvc", "security code",
         "verification code", "one-time code", "one time code", "social security",
         "card number", "credit card",
+        // Secrets that are not passwords. Bare "key" and "token" are left out, since a "Keyboard
+        // shortcut" or a "Token count" is no secret.
+        WordStart("api key"), WordStart("secret key"), WordStart("secret access key"), WordStart("access token"),
+        WordStart("private key"), WordStart("recovery phrase"), WordStart("seed phrase"), WordStart("ssn"),
         // The same words in the languages Windows is most used in. A label or placeholder is in the
         // app's language, so an English-only list missed most localized sign-in forms. Bare "PIN"
         // is left out: it is inside too many words, and India's postal code is a "PIN code".
@@ -42,11 +46,12 @@ public static class SecureFieldDetector
         // Dutch
         "wachtwoord", "beveiligingscode", "kaartnummer",
         // Swedish, Danish, Norwegian, Finnish
-        "lösenord", "säkerhetskod", "adgangskode", "kodeord", "passord", "salasana",
+        "lösenord", "losenord", "säkerhetskod", "adgangskode", "kodeord", "passord", "salasana",
         // Polish, Czech, Turkish
-        WordStart("hasło"), WordStart("heslo"), WordStart("şifre"),
-        // Russian and Ukrainian
-        "пароль",
+        WordStart("hasło"), WordStart("hasła"), WordStart("haslo"), WordStart("hasla"), WordStart("heslo"),
+        WordStart("şifre"), WordStart("sifre"), WordStart("parola"),
+        // Russian and Ukrainian, without the ending that changes with the case
+        "парол",
         // Greek
         "κωδικός πρόσβασης",
         // Japanese

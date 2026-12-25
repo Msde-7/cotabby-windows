@@ -101,9 +101,10 @@ public sealed class MacroController : InlineCaptureController
                     break;
                 case MacroTriggerStateMachine.Outcome.Commit when _result is { } result:
                     string run = _machine.RunAtCommit;
+                    int capturePid = _capturePid;
                     _evaluation++;
                     Preview(null, null);
-                    _ = RunInBackground("Macro commit", () => CommitAsync(result, run));
+                    _ = RunInBackground("Macro commit", () => CommitAsync(result, run, capturePid));
                     break;
                 case MacroTriggerStateMachine.Outcome.Cancel:
                     _evaluation++;
@@ -165,11 +166,11 @@ public sealed class MacroController : InlineCaptureController
         });
     }
 
-    private async Task CommitAsync(MacroResult result, string run)
+    private async Task CommitAsync(MacroResult result, string run, int capturePid)
     {
         if (Focus.Refresh() is not { } field) return;
         // The edit deletes the run as typed, so it is planned against the field showing all of it.
-        await ReplaceTypedAsync(EditRepair.WithTypedRun(field, run), run.Length, result.InsertionText, "Macro");
+        await ReplaceTypedAsync(EditRepair.WithTypedRun(field, run), capturePid, run.Length, result.InsertionText, "Macro");
     }
 
     protected override void OnFocusChanged(object? sender, FocusedField? field)

@@ -1,4 +1,5 @@
 using Cotabby.Core.Suggestions;
+using Cotabby.Core.Support;
 
 namespace Cotabby.Core.History;
 
@@ -29,7 +30,11 @@ public sealed class TypingHistoryPhraseEngine(
 
     public Task<string> GenerateAsync(SuggestionRequest request, CancellationToken ct, Action<string>? onPartial = null)
     {
-        if (history.PhraseContinuation(request, usesEndpoint()) is { } phrase) return Task.FromResult(phrase);
+        // A phrase skips the normalizer, which ends in this check for model output.
+        if (history.PhraseContinuation(request, usesEndpoint()) is { } phrase && InsertionSafetyGate.IsSafeToInsert(phrase))
+        {
+            return Task.FromResult(phrase);
+        }
         return inner.IsReady ? inner.GenerateAsync(request, ct, onPartial) : Task.FromResult(string.Empty);
     }
 }

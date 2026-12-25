@@ -16,7 +16,7 @@ public sealed class TypingCadenceTests
     {
         var cadence = Typed("1", "sche", 0.1);
 
-        Assert.Equal(0.1, cadence.RemainingDelay("1", "sche", 0.32), 3);
+        Assert.Equal(0.02, cadence.RemainingDelay("1", "sche", 0.32), 3);
         Assert.Equal(0, cadence.RemainingDelay("1", "sche", 0.5));
         Assert.Equal(0, cadence.RemainingDelay("2", "sche", 0.32));
         cadence.Record("1", " ", 0.33);
@@ -26,11 +26,11 @@ public sealed class TypingCadenceTests
     [Fact]
     public void TheQuietWindowTracksTheMedianRhythmWithinItsBounds()
     {
-        // Steady 500 ms gaps would ask for 600 ms. The window is capped at 220 ms.
-        Assert.Equal(0.22, Typed("1", "abc", 0.5).RemainingDelay("1", "abc", 1.0), 3);
+        // Steady 500 ms gaps would ask for 200 ms. The window is capped at 50 ms.
+        Assert.Equal(0.05, Typed("1", "abc", 0.5).RemainingDelay("1", "abc", 1.0), 3);
 
-        // 30 ms gaps would ask for 36 ms. The window never drops below 80 ms.
-        Assert.Equal(0.08, Typed("1", "abc", 0.03).RemainingDelay("1", "abc", 0.06), 3);
+        // 30 ms gaps would ask for 12 ms. The window never drops below 20 ms.
+        Assert.Equal(0.02, Typed("1", "abc", 0.03).RemainingDelay("1", "abc", 0.06), 3);
     }
 
     [Fact]
@@ -42,7 +42,7 @@ public sealed class TypingCadenceTests
 
         Assert.Equal(0, cadence.RemainingDelay("1", "abc", 1.1));
         // The new field has no intervals yet, so only the brief-hesitation window applies.
-        Assert.Equal(0.08, cadence.RemainingDelay("2", "x", 1.1), 3);
+        Assert.Equal(0.04, cadence.RemainingDelay("2", "x", 1.1), 3);
     }
 
     [Fact]
@@ -65,7 +65,7 @@ public sealed class TypingCadenceTests
         var cadence = new TypingCadence();
         cadence.Record("1", "s", 0);
         cadence.Record("1", "c", 5);
-        Assert.Equal(0.08, cadence.RemainingDelay("1", "sc", 5), 3);
+        Assert.Equal(0.04, cadence.RemainingDelay("1", "sc", 5), 3);
 
         cadence.Record("1", "pasted", 5.01);
         Assert.Equal(0, cadence.RemainingDelay("1", "pasted", 5.02));

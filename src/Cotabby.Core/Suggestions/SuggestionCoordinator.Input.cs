@@ -58,12 +58,15 @@ public sealed partial class SuggestionCoordinator
             {
                 // Suppressing here is the only way to eat the key before the host sees it.
                 args.Suppress = true;
+                // A press held back behind another suggestion's accept was made before this one showed.
+                if (ev.IsReplay && offer.RequestId != _acceptKeyRequestId) return;
+                _acceptKeyRequestId = offer.RequestId;
                 // Upstream inserts inside its event tap, so the next key always lands after the
                 // accepted text. Here the hook holds every key typed from now on until it has.
                 var hold = _hook.BeginHold();
                 // The accept is queued before the work is cancelled. Cancelling can end a streamed
                 // request at once, and its cleanup must not reach the UI context ahead of the accept.
-                PostAccept(all, ev.IsRepeat, hold);
+                PostAccept(all, ev.IsRepeat, offer, hold);
                 _work.Cancel();
                 return;
             }
@@ -73,7 +76,6 @@ public sealed partial class SuggestionCoordinator
                  && _clock.GetTimestamp() < ownership.ExpiresAt)
         {
             args.Suppress = true;
-            Post(() => _queuedAccept = _ownership is not null);
             return;
         }
 
@@ -82,11 +84,11 @@ public sealed partial class SuggestionCoordinator
     }
 
     // Kept out of OnKeyEvent so its locals are not captured, which would allocate on every hook callback.
-    private void PostAccept(bool all, bool isRepeat, IKeyHold hold) => Post(() =>
+    private void PostAccept(bool all, bool isRepeat, Offer offer, IKeyHold hold) => Post(() =>
     {
         try
         {
-            Accept(all, isRepeat, hold);
+            Accept(all, isRepeat, offer, hold);
         }
         finally
         {
@@ -128,6 +130,7 @@ public sealed partial class SuggestionCoordinator
         }
         _cadence.Record(_focusIdentity, ev.Kind == KeyKind.Character ? ev.Character.ToString() : "", Now());
 
+        if (_session is null) SettleDeferredScreenChange();
         if (_session is { } session)
         {
             // Like upstream, Enter and shortcuts that do not edit turn the suggestion down as Escape does.
@@ -151,12 +154,14 @@ public sealed partial class SuggestionCoordinator
                     _streamingRequestId = null;
                     _expectedPreceding += ev.Character;
                     _overlay.Update(next.VisibleText);
+                    PublishOffer(next);
                     LogFailure(ReanchorAsync(next.RequestId, HostPublishPollMs), "Moving the suggestion to the caret");
                     PrefetchContinuation(next);
                     return;
                 case SuggestionSessionReconciler.Outcome.Advance:
                     // Typed through to the end, so a prefetched continuation may be about to answer.
                     ClearSession();
+                    SettleDeferredScreenChange();
                     _work.Cancel();
                     break;
                 default:
@@ -286,7 +291,8 @@ public sealed partial class SuggestionCoordinator
     {
         if (_screen is not { } screen) return;
         settings ??= _settings;
-        if (field is null || !settings.ScreenContext || field.IsSecure || !IsAvailableIn(field))
+        // Selecting text stops suggestions for a moment, not the field's screen context.
+        if (field is null || !settings.ScreenContext || field.IsSecure || !IsAvailableIn(field with { HasSelection = false }))
         {
             screen.Stop();
             return;
@@ -300,9 +306,21 @@ public sealed partial class SuggestionCoordinator
     /// again too: a chat app can show another conversation with the same title and field, and a
     /// suggestion or an answer built on the old screen must not outlive it.
     /// </summary>
-    private void OnScreenExcerptChanged(FocusedField field) => Post(() =>
+    private void OnScreenExcerptChanged(FocusedField field) => Post(() => ApplyScreenChange(field));
+
+    private void ApplyScreenChange(FocusedField field)
     {
         if (_disposed || FocusIdentity(field) != _focusIdentity) return;
+        _deferredScreenChange = null;
+        // Replacing the suggestion between two accept presses would take it away from the second. The
+        // change is put off rather than dropped, because the same screen text is not reported twice.
+        if (_acceptedAt is { } acceptedAt && PostAcceptScreenHold - _clock.GetElapsedTime(acceptedAt) is var wait
+            && wait > TimeSpan.Zero)
+        {
+            _logger.LogDebug("Changed screen text waits {Ms} ms after an accept.", (int)wait.TotalMilliseconds);
+            LogFailure(ApplyScreenChangeLaterAsync(field, _deferredScreenChange = new object(), wait), "Applying changed screen text");
+            return;
+        }
         // Upstream asks again on every change of the screen text. A window whose text keeps changing
         // on its own, such as a clock, a feed or a game beside the field, then generates every few
         // seconds while nobody types, and each answer replaces the last. So after the first read
@@ -320,19 +338,34 @@ public sealed partial class SuggestionCoordinator
         {
             _screenRegeneratedAt = Volatile.Read(ref _keySequence);
         }
-        // A quick second press after the last chunk still goes to the continuation asked for below.
+        // The continuation asked for below is still loading, so the accept key stays owned for it.
         var ownership = _ownership;
-        bool queuedAccept = _queuedAccept;
         CancelSession("the screen text changed", remember: false);
-        if (ownership is { } owned && _clock.GetTimestamp() < owned.ExpiresAt)
-        {
-            _ownership = owned;
-            _queuedAccept = queuedAccept;
-        }
+        _ownership = ownership;
         CancelPrefetch();
         _anchors.Clear();
         // The read waits for keys the app has not shown yet, as the request they started would
         // have, so it does not continue text the user has already typed past.
         SchedulePrediction(typed: null);
-    });
+    }
+
+    private async Task ApplyScreenChangeLaterAsync(FocusedField field, object deferral, TimeSpan wait)
+    {
+        await Task.Delay(wait, _clock).ConfigureAwait(false);
+        Post(() =>
+        {
+            if (_deferredScreenChange == deferral) ApplyScreenChange(field);
+        });
+    }
+
+    /// <summary>
+    /// Drops a waiting screen change once the suggestion it was to replace is gone. Whatever ended the
+    /// suggestion decides whether to ask again, and the change would cancel that newer request.
+    /// </summary>
+    private void SettleDeferredScreenChange()
+    {
+        if (_deferredScreenChange is null) return;
+        _deferredScreenChange = null;
+        _anchors.Clear();
+    }
 }

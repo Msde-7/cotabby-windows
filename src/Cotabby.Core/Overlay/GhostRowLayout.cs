@@ -7,8 +7,8 @@ namespace Cotabby.Core.Overlay;
 /// The first row runs from the caret to the band's right edge and later rows take the whole band,
 /// as the host's own text would wrap. A host that offers one row (a single-line field, or text
 /// after the caret that a second row would cover) gets the head that fits, cut at a word and before
-/// any line break; accepting reveals the rest. A null result means no honest inline layout exists
-/// and the card shows the suggestion instead.
+/// any line break; accepting reveals the rest. Rows that would run below the field are cut the same
+/// way. A null result means no honest inline layout exists and the card shows the suggestion instead.
 /// </remarks>
 public static class GhostRowLayout
 {
@@ -20,13 +20,24 @@ public static class GhostRowLayout
     /// <param name="BandWidth">Room for each later row, or null when the host offers one row only.</param>
     /// <param name="KeycapWidth">Room the accept-key hint takes after the text, or 0 when hidden.</param>
     /// <param name="RightToLeft">Right-to-left text, which is drawn on one row ending at the caret.</param>
+    /// <param name="RowsThatFit">Rows with room above the field's bottom edge, the caret's included.</param>
     public readonly record struct Input(
-        string Text, double FirstRowWidth, double? BandWidth, double KeycapWidth = 0, bool RightToLeft = false);
+        string Text, double FirstRowWidth, double? BandWidth, double KeycapWidth = 0, bool RightToLeft = false,
+        int RowsThatFit = int.MaxValue);
 
     /// <param name="Rows">Each row's text, line breaks left out. The first is empty when no word fits at the caret.</param>
-    /// <param name="IsTruncated">True when only the head of the text fit on the one row.</param>
+    /// <param name="IsTruncated">True when only the head of the text fit.</param>
     /// <param name="ShowsKeycap">False when the hint was dropped to make room for the text.</param>
-    public sealed record Result(IReadOnlyList<string> Rows, bool IsTruncated, bool ShowsKeycap);
+    public sealed record Result(IReadOnlyList<string> Rows, bool IsTruncated, bool ShowsKeycap)
+    {
+        /// <summary>The part of <paramref name="text"/> the rows show, line breaks included.</summary>
+        public string ShownHead(string text)
+        {
+            int end = 0;
+            foreach (string row in Rows) end = text.IndexOf(row, end, StringComparison.Ordinal) + row.Length;
+            return text[..end];
+        }
+    }
 
     public static Result? Make(Input input, Func<string, double> width)
     {
@@ -60,7 +71,7 @@ public static class GhostRowLayout
             {
                 // The caret row may stay empty once, as when the host moves a word that does not
                 // fit to the next line. An empty later row means the band is too narrow for a word.
-                if (rows.Count > 0) return null;
+                if (rows.Count > 0 || input.RowsThatFit < 2) return null;
                 rows.Add("");
                 budget = band;
                 continue;
@@ -68,8 +79,17 @@ public static class GhostRowLayout
             rows.Add(text[start..end]);
             start = atNewline ? SkipNewline(text, end) : end;
             budget = band;
+            if (start < text.Length && rows.Count >= input.RowsThatFit) return Head(rows, showsKeycap);
         }
         return new Result(rows, false, showsKeycap);
+    }
+
+    /// <summary>The rows above the field's bottom edge, or null when they hold nothing to see.</summary>
+    private static Result? Head(List<string> rows, bool showsKeycap)
+    {
+        rows[^1] = rows[^1].TrimEnd();
+        if (rows[^1].Length == 0) rows.RemoveAt(rows.Count - 1);
+        return rows.Any(row => row.Length > 0) ? new Result(rows, true, showsKeycap) : null;
     }
 
     private static Result? SingleRow(string text, double budget, Func<string, double> width, bool showsKeycap)

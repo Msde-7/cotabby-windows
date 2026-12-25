@@ -10,7 +10,8 @@ namespace Cotabby.Core.Overlay.Font;
 /// over the face's. The slope is the median of the pairwise slopes (Theil-Sen), so a read that
 /// catches the host a glyph early or late does not bend it. The first fit spanning enough of the
 /// line is adopted, and only a fit spanning twice as much replaces it, a bounded number of times,
-/// so the ghost is resized a few times per field and each time by less. One instance per field.
+/// so the ghost is resized a few times per field and each time by less. Only sizes guessed from the
+/// caret box are fitted; a size the host reports stands. One instance per field.
 /// </remarks>
 public sealed class HostAdvanceFit
 {
@@ -35,8 +36,17 @@ public sealed class HostAdvanceFit
     public const double RefinementFactor = 2;
     public const int MaximumRefinements = 2;
 
-    /// <summary>A fit further than this from the face's own size is not this face's line and is refused.</summary>
-    public const double MaximumDeviation = 0.06;
+    /// <summary>
+    /// How far above the guessed size a fit may land. The caret box bounds the text from above, so a
+    /// larger fit is a wider face measured in the wrong one.
+    /// </summary>
+    public const double MaximumGrowth = 0.06;
+
+    /// <summary>
+    /// How far below the guessed size a fit may land. A web line box can be much taller than its
+    /// text: a 1.375 line height makes the guess about a fifth too large.
+    /// </summary>
+    public const double MaximumShrink = 0.30;
 
     private readonly List<Capture> _captures = [];
     private GhostFace? _face;
@@ -72,7 +82,7 @@ public sealed class HostAdvanceFit
         if (_captures.Count > MaximumCaptures) _captures.RemoveAt(0);
 
         if (FitCaptures(_captures, face, size, measurer, minimumSpan) is not { } fit
-            || Math.Abs(fit.Size / size - 1) > MaximumDeviation)
+            || fit.Size / size - 1 is > MaximumGrowth or < -MaximumShrink)
         {
             return null;
         }

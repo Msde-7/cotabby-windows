@@ -324,6 +324,20 @@ public sealed class TypingHistoryStoreTests : IDisposable
     }
 
     [Fact]
+    public void PasswordManagersAreNeverRecordedAndTheUsersListIsLeftAlone()
+    {
+        var store = MakeStore();
+        store.SetRecording(true);
+
+        store.Observe(Focus("recovery codes for the bank account, keep these safe", app: "1Password"), () => true);
+        store.Observe(Focus("secure note with the alarm and the wifi details", element: "x", app: "keepassxc"), () => true);
+        store.Observe(Focus("", element: "y"), () => true);
+
+        Assert.Equal(0, store.RecordCount);
+        Assert.Empty(store.Preferences.ExcludedApps);
+    }
+
+    [Fact]
     public void RecordingOffRecordsNothing()
     {
         var store = MakeStore();
@@ -504,6 +518,21 @@ public sealed class TypingHistoryStoreTests : IDisposable
         Assert.Equal(0, store.RecordCount);
         Assert.Null(store.DeletionError);
         Assert.False(keyStore.HasKey);
+    }
+
+    [Fact]
+    public void DeleteAllDeletesTheDiagnosticLogsEvenWhenTheArchiveStays()
+    {
+        var keyStore = new InMemoryKeyStore();
+        keyStore.SetDeletionFails(true);
+        int logDeletions = 0;
+        var store = new TypingHistoryStore(
+            MakeVault(keyStore), loadsArchive: false, deleteDiagnosticLogs: () => logDeletions++);
+
+        store.DeleteAll();
+
+        Assert.NotNull(store.DeletionError);
+        Assert.Equal(1, logDeletions);
     }
 
     [Fact]

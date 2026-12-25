@@ -49,6 +49,20 @@ public class DebouncePolicyTests
     }
 
     [Theory]
+    [InlineData(0, 55)]
+    [InlineData(1, 0)]
+    [InlineData(60, 0)]
+    [InlineData(61, 10)]
+    [InlineData(120, 10)]
+    [InlineData(121, 20)]
+    public void LocalEnginePrefersTheTimeToItsFirstText(int firstText, int expected)
+    {
+        Assert.Equal(expected, DebouncePolicy.Milliseconds(900, fallback: 20, firstTextLatencyMilliseconds: firstText));
+        // A server is still paced by its whole answer.
+        Assert.Equal(220, DebouncePolicy.Milliseconds(900, 20, isRemoteEndpoint: true, firstText));
+    }
+
+    [Theory]
     [InlineData(null, 20, 180)]
     [InlineData(0, 20, 180)]
     [InlineData(-5, 20, 180)]

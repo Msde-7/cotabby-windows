@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace Cotabby.Core.Spelling;
 
 /// <summary>
@@ -13,10 +15,14 @@ public enum SpellingDictionaryLanguage
     Hebrew,
     Italian,
     Russian,
+    Turkish,
+    Macedonian,
 }
 
 public static class SpellingDictionaryLanguageExtensions
 {
+    private static readonly CultureInfo Turkish = CultureInfo.GetCultureInfo("tr-TR");
+
     /// <summary>The ISO 639-1 code persisted in settings.</summary>
     public static string Code(this SpellingDictionaryLanguage language) => language switch
     {
@@ -27,13 +33,15 @@ public static class SpellingDictionaryLanguageExtensions
         SpellingDictionaryLanguage.Hebrew => "he",
         SpellingDictionaryLanguage.Italian => "it",
         SpellingDictionaryLanguage.Russian => "ru",
+        SpellingDictionaryLanguage.Turkish => "tr",
+        SpellingDictionaryLanguage.Macedonian => "mk",
         _ => throw new ArgumentOutOfRangeException(nameof(language)),
     };
 
     /// <summary>English name shown in settings.</summary>
     public static string DisplayName(this SpellingDictionaryLanguage language) => language.ToString();
 
-    /// <summary>Resource basename from the SymSpell frequency-dictionary folder.</summary>
+    /// <summary>Basename of the bundled frequency dictionary.</summary>
     public static string ResourceName(this SpellingDictionaryLanguage language) => language switch
     {
         SpellingDictionaryLanguage.English => "frequency_dictionary_en_82_765",
@@ -44,8 +52,17 @@ public static class SpellingDictionaryLanguageExtensions
         SpellingDictionaryLanguage.Hebrew => "he-100k",
         SpellingDictionaryLanguage.Italian => "it-100k",
         SpellingDictionaryLanguage.Russian => "ru-100k",
+        SpellingDictionaryLanguage.Turkish => "tr-100k",
+        SpellingDictionaryLanguage.Macedonian => "mk-100k",
         _ => throw new ArgumentOutOfRangeException(nameof(language)),
     };
+
+    /// <summary>
+    /// The case rules of the language. Turkish pairs I with ı and İ with i, unlike every other
+    /// bundled language, so invariant lowercasing would look up words that do not exist.
+    /// </summary>
+    public static CultureInfo CaseCulture(this SpellingDictionaryLanguage language) =>
+        language == SpellingDictionaryLanguage.Turkish ? Turkish : CultureInfo.InvariantCulture;
 }
 
 /// <summary>Pure catalog rules for the spelling-dictionary setting.</summary>

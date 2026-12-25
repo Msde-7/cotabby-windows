@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Runtime.ExceptionServices;
+using System.Security.Cryptography;
 using System.Text.Json;
 using Cotabby.Core.Models;
 using Microsoft.Extensions.Logging;
@@ -31,7 +32,7 @@ public sealed class ModelDownloader
 
     public sealed record Progress(long BytesDownloaded, long? TotalBytes, double? BytesPerSecond = null, TimeSpan? Eta = null);
 
-    /// <summary>Parallel connections for a large file. Upstream runs aria2c with eight.</summary>
+    /// <summary>Parallel connections for a large file.</summary>
     public int Connections { get; init; } = 8;
 
     /// <summary>Files smaller than this use one stream, where the extra requests would not pay off.</summary>
@@ -159,6 +160,11 @@ public sealed class ModelDownloader
         var finalPath = LocalPath(model);
         if (IsGguf(finalPath)) return;
         if (model.IsCustom) throw new FileNotFoundException("The model file is no longer in the models folder.", finalPath);
+        if (model.Sha256 is not { Length: SHA256.HashSizeInBytes * 2 } sha256)
+        {
+            throw new InvalidDataException(
+                "Cotabby has no checksum for this file, so it can't verify the download and won't install it.");
+        }
 
         Directory.CreateDirectory(ModelCatalog.DefaultLocalDirectory());
         var partPath = PartPath(model);
@@ -199,7 +205,7 @@ public sealed class ModelDownloader
             if (!segmented) await DownloadSingleAsync(model, expected, progress, ct).ConfigureAwait(false);
         }
 
-        Promote(partPath, finalPath, expected);
+        await PromoteAsync(partPath, finalPath, expected, sha256, ct).ConfigureAwait(false);
         File.Delete(ValidatorPath(model));
         _logger.LogInformation("Model {Model} downloaded to {Path}.", model.Id, finalPath);
     }
@@ -207,7 +213,9 @@ public sealed class ModelDownloader
     /// <summary>The catalog size. Built-in sizes are the exact Content-Length of the file.</summary>
     private static long? Expected(CotabbyModel model) => model.ApproxSizeBytes > 0 ? model.ApproxSizeBytes : null;
 
-    private static void Promote(string partPath, string finalPath, long? expected)
+    /// <summary>Moves a finished download to its final name once its size, format and checksum are right.</summary>
+    private static async Task PromoteAsync(
+        string partPath, string finalPath, long? expected, string sha256, CancellationToken ct)
     {
         long actual = FileLength(partPath);
         if (expected is { } size && actual != size)
@@ -223,7 +231,22 @@ public sealed class ModelDownloader
             File.Delete(partPath);
             throw new InvalidDataException("The downloaded file is not a GGUF model.");
         }
+        string actualSha256 = await Sha256Async(partPath, ct).ConfigureAwait(false);
+        if (!actualSha256.Equals(sha256, StringComparison.OrdinalIgnoreCase))
+        {
+            File.Delete(partPath);
+            throw new InvalidDataException(
+                $"Downloaded file's checksum ({actualSha256[..16]}…) doesn't match the expected ({sha256[..16]}…). "
+                + "The file may be corrupt.");
+        }
         File.Move(partPath, finalPath, overwrite: true);
+    }
+
+    private static async Task<string> Sha256Async(string path, CancellationToken ct)
+    {
+        await using var file = new FileStream(
+            path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 1 << 20, useAsync: true);
+        return Convert.ToHexStringLower(await SHA256.HashDataAsync(file, ct).ConfigureAwait(false));
     }
 
     // ---------- Single stream ----------

@@ -80,6 +80,18 @@ public sealed class WordPrefixIndexTests
     }
 
     [Fact]
+    public void TurkishEndingsFollowTurkishCaseRules()
+    {
+        var turkish = SpellingDictionaryLanguage.Turkish.CaseCulture();
+        var index = new WordPrefixIndex("istanbul 900\nistasyon 100\n", turkish);
+        var candidates = index.Candidates("İSTA");
+
+        Assert.Equal(["istanbul", "istasyon"], candidates.Select(c => c.Word));
+        Assert.Equal("NBUL", WordCompletionFallback.Suffix("İSTA", new HashSet<string>(), candidates, turkish));
+        Assert.Equal("İ", WordCompletionFallback.Suffix("KEND", new HashSet<string>(), [new("kendi", 10)], turkish));
+    }
+
+    [Fact]
     public void ReferenceVocabularySupportsNamesButNotAmbiguousGuesses()
     {
         var words = ReferenceVocabulary.Words("Cotabby helps. Use Cota", "", "");
