@@ -23,7 +23,6 @@ public static class WindowTheme
         ("SegmentSel", "#FFFFFF", "#4A443F"),
         ("NavSel", "#E3DCD3", "#34302C"),
         ("ToggleOff", "#6B635B", "#8F867C"),
-        ("BarFill", "#96908A", "#6E6862"),
     ];
 
     /// <summary>Applies the current theme and reapplies it whenever Windows switches theme.</summary>

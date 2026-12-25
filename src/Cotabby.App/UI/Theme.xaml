@@ -14,7 +14,6 @@
     <SolidColorBrush x:Key="SegmentSel" Color="#4A443F" />
     <SolidColorBrush x:Key="NavSel" Color="#34302C" />
     <SolidColorBrush x:Key="ToggleOff" Color="#8F867C" />
-    <SolidColorBrush x:Key="BarFill" Color="#6E6862" />
 
     <!-- Fixed accents shared by both themes. -->
     <SolidColorBrush x:Key="AccentBrush" Color="#DD6528" />

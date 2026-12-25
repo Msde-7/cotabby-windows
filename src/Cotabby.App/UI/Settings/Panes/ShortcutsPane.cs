@@ -23,9 +23,7 @@ internal static class ShortcutsPane
                 .Tagged("double-tap twice tab tab press twice accept all"),
             r.Shortcut(GlobalShortcut.Toggle,
                 "Turn Cotabby on or off from anywhere without opening the system tray.")
-                .Tagged("global on off hotkey pause enable disable keybind binding"),
-            Rows.Planned("Suggest Now", "Ask for a suggestion right away.",
-                Rows.PlannedKeys("Ctrl", "Shift", "Space"))),
+                .Tagged("global on off hotkey pause enable disable keybind binding")),
         new SettingsCard("Per-App Shortcuts",
             Rows.Note("Give a specific app its own accept key, disable an accept action there, "
                 + "or keep inheriting the global shortcut."),

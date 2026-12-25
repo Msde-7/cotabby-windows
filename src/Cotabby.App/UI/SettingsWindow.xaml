@@ -55,16 +55,6 @@
                 <Setter Property="MinHeight" Value="60" />
             </Style>
 
-            <!-- "Not yet in Cotabby" pill on rows for features that don't exist yet. -->
-            <Style x:Key="SoonBadge" TargetType="Border">
-                <Setter Property="CornerRadius" Value="9" />
-                <Setter Property="BorderThickness" Value="1" />
-                <Setter Property="BorderBrush" Value="{DynamicResource TextSecondary}" />
-                <Setter Property="Padding" Value="7,1" />
-                <Setter Property="Margin" Value="10,0,0,0" />
-                <Setter Property="VerticalAlignment" Value="Center" />
-            </Style>
-
             <Style x:Key="Toggle" TargetType="CheckBox">
                 <Setter Property="Cursor" Value="Hand" />
                 <Setter Property="VerticalAlignment" Value="Center" />

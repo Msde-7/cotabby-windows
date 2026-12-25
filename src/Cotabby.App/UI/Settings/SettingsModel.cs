@@ -13,12 +13,6 @@ internal sealed record SettingsRow(string Title, string Subtitle, FrameworkEleme
     public Func<AppSettings, bool>? Visible { get; init; }
     public Func<AppSettings, bool>? Enabled { get; init; }
 
-    /// <summary>
-    /// A feature Cotabby doesn't have yet. The row is shown greyed and inert so the layout is
-    /// complete, and search leaves it out.
-    /// </summary>
-    public bool Planned { get; init; }
-
     public SettingsRow Tagged(string keywords) => this with { Keywords = keywords };
 
     public SettingsRow VisibleWhen(Func<AppSettings, bool> visible) => this with { Visible = visible };
@@ -41,8 +35,4 @@ internal sealed record SettingsCard(string? Header, params SettingsRow[] Rows)
 }
 
 /// <summary>One sidebar entry and the cards it shows. The glyph is a Segoe Fluent Icons code point.</summary>
-internal sealed record SettingsPane(string Title, string Glyph, string Summary, params SettingsCard[] Cards)
-{
-    /// <summary>Every row is planned, so the sidebar greys the entry as well.</summary>
-    public bool Planned => Cards.Length > 0 && Cards.All(card => card.Rows.All(row => row.Planned || row.Title.Length == 0));
-}
+internal sealed record SettingsPane(string Title, string Glyph, string Summary, params SettingsCard[] Cards);

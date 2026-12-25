@@ -103,8 +103,6 @@ public partial class SettingsWindow : Window
         var label = Ui.Text(view.Pane.Title);
         label.Margin = new Thickness(12, 0, 0, 0);
         var content = new StackPanel { Orientation = Orientation.Horizontal, Children = { icon, label } };
-        // A pane with nothing in it yet reads as greyed in the sidebar too.
-        if (view.Pane.Planned) content.Opacity = 0.5;
         return new ListBoxItem
         {
             Content = content,
@@ -149,8 +147,6 @@ public partial class SettingsWindow : Window
         var list = new StackPanel { Margin = new Thickness(56, 44, 56, 28), MaxWidth = 860 };
         var matches = _panes
             .SelectMany(view => view.Pane.Cards.SelectMany(card => card.Rows).Select(row => (view.Pane, Row: row)))
-            // Planned features are shown greyed in their panes, but search only finds what works.
-            .Where(match => !match.Row.Planned)
             .Where(match => match.Row.Matches(query))
             // Title matches read as more relevant than a hit in the description or keywords.
             .OrderByDescending(match => match.Row.Title.Contains(query, StringComparison.OrdinalIgnoreCase));

@@ -1,6 +1,5 @@
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using Cotabby.App.Settings;
@@ -12,10 +11,6 @@ namespace Cotabby.App.UI.Settings.Panes;
 
 internal static class HomePane
 {
-    /// <summary>The shape of the placeholder history chart. History isn't kept yet.</summary>
-    private static readonly double[] PlaceholderDays =
-        [0.04, 0.04, 0.12, 0.6, 0.95, 0.04, 0.28, 0.55, 0.8, 0.45, 0.22, 1.0, 0.65, 0.35];
-
     public static SettingsPane Build(Rows r, IReadOnlyList<SettingsPane> otherPanes)
     {
         var context = r.Context;
@@ -26,18 +21,12 @@ internal static class HomePane
                 Power(context)
                     .Tagged("enable disable on off toggle active status power cotabby is on"),
                 Pause(r)
-                    .Tagged("pause snooze break 15 minutes hour tomorrow resume stop for a while"),
-                Rows.Planned("Suggest in the Last App",
-                    "Switch suggestions for the app you were just typing in. For now, add it under Apps.",
-                    Rows.PlannedToggle())),
+                    .Tagged("pause snooze break 15 minutes hour tomorrow resume stop for a while")),
             new SettingsCard("Activity",
                 new SettingsRow("Words Completed",
                     "Words accepted all time, and suggestions kept and shown since Cotabby started.",
                     Stats(context))
                     .Tagged("stats words completed suggestions kept shown acceptance rate counters today")),
-            new SettingsCard(null,
-                Rows.Planned("Last 14 Days", "Words added per day. Cotabby doesn't keep daily history yet."),
-                Rows.Custom(PlaceholderChart())),
             new SettingsCard("Shortcuts", Rows.Custom(ShortcutStrip(context, shortcuts))),
             new SettingsCard("Macros", Rows.Custom(MacroReference())));
     }
@@ -152,26 +141,6 @@ internal static class HomePane
     {
         Grid.SetColumn(child, column);
         grid.Children.Add(child);
-    }
-
-    /// <summary>A greyed, fixed shape that only shows where daily history will live.</summary>
-    private static StackPanel PlaceholderChart()
-    {
-        var bars = new UniformGrid { Rows = 1, Height = 96, Margin = new Thickness(0, 4, 0, 0) };
-        for (int i = 0; i < PlaceholderDays.Length; i++)
-        {
-            var bar = new Border
-            {
-                Height = Math.Max(3, 96 * PlaceholderDays[i]),
-                VerticalAlignment = VerticalAlignment.Bottom,
-                Margin = new Thickness(0, 0, 6, 0),
-            }.Themed(Border.BackgroundProperty, i == PlaceholderDays.Length - 1 ? "TextPrimary" : "BarFill");
-            bars.Children.Add(bar);
-        }
-        var today = Ui.Text("Today", "Caption");
-        today.HorizontalAlignment = HorizontalAlignment.Right;
-        var axis = new Grid { Margin = new Thickness(0, 10, 0, 12), Children = { Ui.Text("14 days ago", "Caption"), today } };
-        return new StackPanel { Opacity = 0.45, IsEnabled = false, Children = { bars, axis } };
     }
 
     /// <summary>The keys that act on a suggestion, read from the current bindings.</summary>
