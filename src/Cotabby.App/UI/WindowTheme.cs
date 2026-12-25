@@ -9,16 +9,21 @@ public static class WindowTheme
 {
     private static readonly (string Key, string Light, string Dark)[] Palette =
     [
-        ("WindowBg", "#F5F5F7", "#1F1F1F"),
-        ("SidebarBg", "#ECECEE", "#252525"),
-        ("CardBg", "#FFFFFF", "#2A2A2A"),
-        ("CardBorder", "#E3E3E3", "#3D3D3D"),
-        ("TextPrimary", "#1D1D1F", "#E8E8E8"),
-        ("TextSecondary", "#6E6E73", "#9A9A9A"),
-        ("InputBg", "#F2F2F4", "#333333"),
-        ("KeycapBg", "#EFEFF1", "#3A3A3A"),
-        ("TrackOff", "#D1D1D6", "#4A4A4A"),
+        // Warm paper in light mode, warm charcoal in dark mode.
+        ("WindowBg", "#FAF7F2", "#252220"),
+        ("SidebarBg", "#F1EBE3", "#1E1B19"),
+        ("CardBg", "#FFFFFF", "#2F2B28"),
+        ("CardBorder", "#E2DBD1", "#3A3532"),
+        ("TextPrimary", "#1C1814", "#EFE9E1"),
+        ("TextSecondary", "#5F574F", "#A89F95"),
+        ("InputBg", "#FFFFFF", "#2F2B28"),
+        ("KeycapBg", "#EEE8E0", "#2F2B28"),
+        ("TrackOff", "#D9D1C6", "#4A443F"),
         ("HoverBg", "#0D000000", "#12FFFFFF"),
+        ("SegmentSel", "#FFFFFF", "#4A443F"),
+        ("NavSel", "#E3DCD3", "#34302C"),
+        ("ToggleOff", "#6B635B", "#8F867C"),
+        ("BarFill", "#96908A", "#6E6862"),
     ];
 
     /// <summary>Applies the current theme and reapplies it whenever Windows switches theme.</summary>
