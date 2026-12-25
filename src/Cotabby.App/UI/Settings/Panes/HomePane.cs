@@ -30,8 +30,10 @@ internal static class HomePane
                 Rows.Planned("Suggest in the Last App",
                     "Switch suggestions for the app you were just typing in. For now, add it under Apps.",
                     Rows.PlannedToggle())),
-            new SettingsCard("Since Cotabby Started",
-                new SettingsRow("Words Completed", "Suggestion counters since start or the last reset.", Stats(context))
+            new SettingsCard("Activity",
+                new SettingsRow("Words Completed",
+                    "Words accepted all time, and suggestions kept and shown since Cotabby started.",
+                    Stats(context))
                     .Tagged("stats words completed suggestions kept shown acceptance rate counters today")),
             new SettingsCard(null,
                 Rows.Planned("Last 14 Days", "Words added per day. Cotabby doesn't keep daily history yet."),
@@ -94,13 +96,16 @@ internal static class HomePane
         return row.EnabledWhen(s => s.Enabled);
     }
 
-    /// <summary>Three large counters. They update live while Home is on screen.</summary>
+    /// <summary>
+    /// Three large counters that update live while Home is on screen. The word count is saved
+    /// between runs, and the suggestion counters start over with the app.
+    /// </summary>
     private static Grid Stats(SettingsContext context)
     {
         var metrics = context.Host.Coordinator.Metrics;
-        var words = Stat("Words completed");
-        var kept = Stat("Suggestions kept");
-        var shown = Stat("Suggestions shown");
+        var words = Stat("Words, all time");
+        var kept = Stat("Kept this session");
+        var shown = Stat("Shown this session");
 
         var grid = new Grid { Margin = new Thickness(0, 22, 0, 22) };
         foreach (var width in new[] { 1.0, 0, 1, 0, 1 })
